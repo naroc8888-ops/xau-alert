@@ -30,18 +30,13 @@ def get_price():
     raise RuntimeError("Could not get gold price. " + " | ".join(errors))
 
 
-def send_alert():
+def send_message(text):
     token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
     if not token:
         raise RuntimeError("Secret TELEGRAM_BOT_TOKEN is missing or empty")
     if not chat_id:
         raise RuntimeError("Secret TELEGRAM_CHAT_ID is missing or empty")
-    price = get_price()
-    now = datetime.now(PHNOM_PENH).strftime("%d %b %Y, %H:%M")
-    text = ("🟡 <b>XAUUSD Gold Spot</b>\n"
-            f"Price: <b>${price:,.2f}</b>\n"
-            f"Time: {now} (Phnom Penh)")
     payload = urllib.parse.urlencode(
         {"chat_id": chat_id, "text": text, "parse_mode": "HTML"}).encode()
     try:
@@ -50,6 +45,36 @@ def send_alert():
         raise RuntimeError(f"Telegram: {e}")
     if not result.get("ok"):
         raise RuntimeError(f"Telegram error: {result}")
+
+
+def check(state):
+    """Get the price and send a message if needed. state keeps the last alerted price."""
+    threshold = float(os.environ.get("MOVE_THRESHOLD", "5"))
+    price = get_price()
+    now = datetime.now(PHNOM_PENH).strftime("%d %b %Y, %H:%M")
+    last = state.get("last")
+
+    if last is None and os.environ.get("START_POST", "0") != "1":
+        state["last"] = price  # quietly remember the starting price, no post
+        print(f"Start price: ${price:,.2f} (no post)", flush=True)
+        return
+    if last is None:
+        title = "🟡 <b>XAUUSD Gold Spot</b>"
+        extra = f"Next alert when price moves ${threshold:g} or more" if threshold > 0 else ""
+    else:
+        change = price - last
+        if threshold > 0 and abs(change) < threshold:
+            print(f"No alert: ${price:,.2f} ({change:+.2f} since last alert)", flush=True)
+            return
+        arrow = "🟢 ▲" if change >= 0 else "🔴 ▼"
+        title = f"{arrow} <b>XAUUSD {'UP' if change >= 0 else 'DOWN'} ${abs(change):,.2f}</b>"
+        extra = f"Last alert: ${last:,.2f}"
+
+    text = f"{title}\nPrice: <b>${price:,.2f}</b>\nTime: {now} (Phnom Penh)"
+    if extra:
+        text += f"\n{extra}"
+    send_message(text)
+    state["last"] = price
     print(f"Sent: ${price:,.2f} at {now}", flush=True)
 
 
@@ -58,9 +83,10 @@ def main():
     run_for = int(os.environ.get("RUN_MINUTES", "0")) * 60
     stop_at = time.time() + run_for
     first = True
+    state = {}
     while True:
         try:
-            send_alert()
+            check(state)
         except Exception as exc:
             print(f"::error::Failed: {exc}", flush=True)
             if first or run_for == 0:

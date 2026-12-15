@@ -1,0 +1,15 @@
+{
+ "trade": null,
+ "stats": {
+  "tp1": 0,
+  "tp2": 0,
+  "tp3": 0,
+  "sl": 0,
+  "pips_won": 0.0,
+  "pips_lost": 0.0
+ },
+ "news": {
+  "daily": "2026-12-15",
+  "alerted": []
+ }
+}

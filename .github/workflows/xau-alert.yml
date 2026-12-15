@@ -22,5 +22,5 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           INTERVAL_MINUTES: "2"     # how often to check the price
-          MOVE_THRESHOLD: "5"       # alert when price moves this many $ from the last alert (0 = alert every check)
+          PRICE_EVERY_MIN: "15"     # post the gold price every 15 minutes
           RUN_MINUTES: "90"         # overlaps the next hourly start in case GitHub is late

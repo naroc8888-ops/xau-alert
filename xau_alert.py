@@ -49,36 +49,31 @@ def send_message(text):
 
 
 def check(state):
-    """Get the price and send a message if needed. state keeps the last alerted price."""
-    threshold = float(os.environ.get("MOVE_THRESHOLD", "5"))
+    """Get the price; post it every PRICE_EVERY_MIN minutes (on :00, :15, :30, :45)."""
     price = get_price()
-    if os.environ.get("MOVE_ALERTS", "1") != "1":
+    every = int(os.environ.get("PRICE_EVERY_MIN", "15"))
+    if every <= 0:
         return price
-    now = datetime.now(PHNOM_PENH).strftime("%d %b %Y, %H:%M")
-    last = state.get("last")
-
-    if last is None and os.environ.get("START_POST", "0") != "1":
-        state["last"] = price  # quietly remember the starting price, no post
-        print(f"Start price: ${price:,.2f} (no post)", flush=True)
+    now = datetime.now(PHNOM_PENH)
+    slot = now.replace(minute=now.minute // every * every, second=0, microsecond=0)
+    if "price_slot" not in state:
+        # first check of this run: the previous run already covered the current slot
+        state["price_slot"] = slot
+        state["last_post"] = price
         return price
-    if last is None:
-        title = "🟡 <b>XAUUSD Gold Spot</b>"
-        extra = f"Next alert when price moves ${threshold:g} or more" if threshold > 0 else ""
-    else:
-        change = price - last
-        if threshold > 0 and abs(change) < threshold:
-            print(f"No alert: ${price:,.2f} ({change:+.2f} since last alert)", flush=True)
-            return price
-        arrow = "🟢 ▲" if change >= 0 else "🔴 ▼"
-        title = f"{arrow} <b>XAUUSD {'UP' if change >= 0 else 'DOWN'} ${abs(change):,.2f}</b>"
-        extra = f"Last alert: ${last:,.2f}"
-
-    text = f"{title}\nPrice: <b>${price:,.2f}</b>\nTime: {now} (Phnom Penh)"
-    if extra:
-        text += f"\n{extra}"
+    if slot == state["price_slot"]:
+        return price
+    state["price_slot"] = slot
+    last = state.get("last_post")
+    text = f"🟡 <b>XAUUSD Gold Spot</b>\nPrice: <b>${price:,.2f}</b>"
+    if last:
+        ch = price - last
+        arrow = "▲" if ch > 0 else "▼" if ch < 0 else "•"
+        text += f"  {arrow} {ch:+,.2f} ({ch / PIP:+,.0f} pips) in {every} min"
+    text += f"\nTime: {slot:%d %b %Y, %H:%M} (Phnom Penh)"
     send_message(text)
-    state["last"] = price
-    print(f"Sent: ${price:,.2f} at {now}", flush=True)
+    state["last_post"] = price
+    print(f"Price posted: ${price:,.2f}", flush=True)
     return price
 
 

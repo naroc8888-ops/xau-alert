@@ -10,6 +10,7 @@
  },
  "news": {
   "daily": "2026-12-15",
-  "alerted": []
+  "alerted": [],
+  "results_feed": "ok"
  }
 }

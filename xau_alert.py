@@ -2,6 +2,7 @@ import json, os, subprocess, time, urllib.error, urllib.parse, urllib.request
 from datetime import datetime, timedelta, timezone
 
 PHNOM_PENH = timezone(timedelta(hours=7))
+PIP = float(os.environ.get("PIP_SIZE", "0.1"))  # gold: 1 pip = $0.10 at most brokers
 UA = {"User-Agent": "Mozilla/5.0 (xau-alert)"}
 
 
@@ -144,7 +145,6 @@ def find_signal(rows):
 
 def check_signal(state, spot):
     tf = os.environ.get("SIGNAL_TIMEFRAME", "15m")
-    sl_atr = float(os.environ.get("SL_ATR", "1.5"))
     rows = get_candles(tf)
     last_time = rows[-1][0]
     if state.get("candle") is None:  # first check of this run: just remember, don't repeat old signals
@@ -162,26 +162,23 @@ def check_signal(state, spot):
         return
     side, fut_close, a, r = sig
     entry = spot if spot else fut_close
-    risk = a * sl_atr
-    if side == "BUY":
-        sl, tp1, tp2 = entry - risk, entry + risk, entry + 2 * risk
-        head = "🟢 <b>BUY SIGNAL  XAUUSD</b>"
-    else:
-        sl, tp1, tp2 = entry + risk, entry - risk, entry - 2 * risk
-        head = "🔴 <b>SELL SIGNAL  XAUUSD</b>"
+    tps = [float(x) for x in os.environ.get("TP_DOLLARS", "5,7,10").split(",")]
+    sl_d = float(os.environ.get("SL_DOLLARS", "15"))
+    d = 1 if side == "BUY" else -1
+    sl = entry - d * sl_d
+    tp = [entry + d * x for x in tps]
+    head = "🟢 <b>BUY SIGNAL  XAUUSD</b>" if side == "BUY" else "🔴 <b>SELL SIGNAL  XAUUSD</b>"
     now = datetime.now(PHNOM_PENH).strftime("%d %b %Y, %H:%M")
-    text = (f"{head}\n"
-            f"Entry: <b>${entry:,.2f}</b>\n"
-            f"Stop loss: <b>${sl:,.2f}</b>  (${risk:,.2f})\n"
-            f"Take profit 1: <b>${tp1:,.2f}</b>  (1:1)\n"
-            f"Take profit 2: <b>${tp2:,.2f}</b>  (1:2)\n"
-            f"Reason: EMA 9/21 cross on {tf}, with EMA 50 trend, RSI {r:.0f}\n"
-            f"Time: {now} (Phnom Penh)\n"
-            f"<i>Automated signal, not financial advice.</i>")
-    send_message(text)
+    lines = [head, f"Entry: <b>${entry:,.2f}</b>",
+             f"Stop loss: <b>${sl:,.2f}</b>  (-{sl_d / PIP:,.0f} pips)"]
+    for i, (lvl, x) in enumerate(zip(tp, tps), 1):
+        lines.append(f"TP{i}: <b>${lvl:,.2f}</b>  (+{x / PIP:,.0f} pips)")
+    lines += [f"Time: {now} (Phnom Penh)",
+              "<i>Automated signal, not financial advice.</i>"]
+    send_message("\n".join(lines))
     state["trade"] = {"side": side, "entry": round(entry, 2), "sl": round(sl, 2),
-                      "tp1": round(tp1, 2), "tp2": round(tp2, 2), "tp1_hit": False,
-                      "opened": now}
+                      "sl0": round(sl, 2), "tp": [round(x, 2) for x in tp],
+                      "hits": 0, "opened": now}
     save_state(state, f"Open {side} trade")
     print(f"Signal sent: {side} {entry:.2f}", flush=True)
 
@@ -196,8 +193,13 @@ def load_saved():
             d = json.load(f)
     except (FileNotFoundError, ValueError):
         d = {}
-    stats = {"tp2": 0, "be": 0, "sl": 0, "pips_won": 0.0, "pips_lost": 0.0}
+    stats = {"tp1": 0, "tp2": 0, "tp3": 0, "sl": 0, "pips_won": 0.0, "pips_lost": 0.0}
     stats.update(d.get("stats") or {})
+    stats["tp1"] += stats.pop("be", 0)  # older version name
+    trade = d.get("trade")
+    if trade and "tp" not in trade:  # trade from the older 2-TP version: drop it
+        trade = None
+    d["trade"] = trade
     return d.get("trade") or None, stats
 
 
@@ -219,35 +221,40 @@ def save_state(state, msg):
             return
 
 
-PIP = float(os.environ.get("PIP_SIZE", "0.1"))  # gold: 1 pip = $0.10 at most brokers
+def trade_pips(t):
+    """1/3 of the position closes at each TP. Stopped-out parts close at the stop price."""
+    e, n = t["entry"], len(t["tp"])
+    hits = t["hits"]
+    parts = [abs(t["tp"][i] - e) / PIP for i in range(hits)]
+    stop = t["sl"]
+    stop_pips = (stop - e) / PIP * (1 if t["side"] == "BUY" else -1)
+    parts += [stop_pips] * (n - hits)
+    return sum(parts) / n
 
 
-def trade_pips(t, result):
-    """Half the position closes at TP1, the rest at TP2 / break-even. SL before TP1 = full loss."""
-    tp1 = abs(t["tp1"] - t["entry"]) / PIP
-    tp2 = abs(t["tp2"] - t["entry"]) / PIP
-    risk = abs(t.get("sl0", t["sl"]) - t["entry"]) / PIP
-    if result == "tp2":
-        return (tp1 + tp2) / 2
-    if result == "be":
-        return tp1 / 2
-    return -risk
+def tp_line(st, k, total):
+    """TPk counts as a win if the trade reached it, otherwise a loss (SL = loss on every TP)."""
+    w = sum(st[f"tp{j}"] for j in range(k, 4))
+    rate = f"{w / total * 100:.0f}%" if total else "-"
+    return f"TP{k}: {w} win / {total - w} lose  ({rate})\n"
 
 
 def stats_text(st):
-    wins, losses = st["tp2"] + st["be"], st["sl"]
+    wins = st["tp1"] + st["tp2"] + st["tp3"]
+    losses = st["sl"]
     total = wins + losses
     rate = f"{wins / total * 100:.0f}%" if total else "-"
     net = st["pips_won"] - st["pips_lost"]
     return (f"📊 <b>Stats:</b> {wins} win / {losses} loss  (win rate {rate})\n"
-            f"TP2: {st['tp2']}  |  TP1 then break-even: {st['be']}  |  SL: {st['sl']}\n"
+            + "".join(tp_line(st, k, total) for k in (1, 2, 3)) +
             f"Pips won: +{st['pips_won']:,.0f}  |  Pips lost: -{st['pips_lost']:,.0f}\n"
             f"Net: <b>{net:+,.0f} pips</b>")
 
 
-def close_trade(state, result, head, tail):
+def close_trade(state, head, tail):
     t, st = state["trade"], state["stats"]
-    pips = trade_pips(t, result)
+    pips = trade_pips(t)
+    result = f"tp{t['hits']}" if t["hits"] else "sl"
     st[result] += 1
     if pips >= 0:
         st["pips_won"] = round(st["pips_won"] + pips, 1)
@@ -259,33 +266,42 @@ def close_trade(state, result, head, tail):
 
 
 def watch_trade(state, price):
-    """Alert when TP1, TP2 or SL is hit. After TP1 the stop moves to entry (break-even)."""
+    """TP1 hit: stop moves to entry. TP2 hit: stop moves to TP1. TP3 hit: trade closed."""
     t = state.get("trade")
     if not t or price is None:
         return
     buy = t["side"] == "BUY"
     reached = (lambda lvl: price >= lvl) if buy else (lambda lvl: price <= lvl)
     stopped = (lambda lvl: price <= lvl) if buy else (lambda lvl: price >= lvl)
-    pnl = (price - t["entry"]) if buy else (t["entry"] - price)
+    move = (price - t["entry"]) if buy else (t["entry"] - price)
     now = datetime.now(PHNOM_PENH).strftime("%d %b %Y, %H:%M")
-    tail = f"Price: <b>${price:,.2f}</b>  ({pnl:+,.2f})\nEntry: ${t['entry']:,.2f}\nTime: {now} (Phnom Penh)"
+    tail = (f"Price: <b>${price:,.2f}</b>  ({move / PIP:+,.0f} pips)\n"
+            f"Entry: ${t['entry']:,.2f}\nTime: {now} (Phnom Penh)")
+    n = len(t["tp"])
 
     if stopped(t["sl"]):
-        if t.get("tp1_hit"):
+        if t["hits"] == 0:
+            head = f"❌ <b>{t['side']} XAUUSD STOP LOSS hit</b>"
+        elif t["hits"] == 1:
             head = f"⚪ <b>{t['side']} XAUUSD closed at break-even</b>\nTP1 was taken earlier."
         else:
-            head = f"❌ <b>{t['side']} XAUUSD STOP LOSS hit</b>"
-        close_trade(state, "be" if t.get("tp1_hit") else "sl", head, tail)
-    elif reached(t["tp2"]):
-        close_trade(state, "tp2", f"🎯🎯 <b>{t['side']} XAUUSD TP2 hit</b>\nTrade closed in full profit.", tail)
-    elif not t.get("tp1_hit") and reached(t["tp1"]):
-        t["tp1_hit"] = True
-        t["sl0"] = t["sl"]
-        t["sl"] = t["entry"]
-        send_message(f"🎯 <b>{t['side']} XAUUSD TP1 hit</b>  (+{abs(t['tp1'] - t['entry']) / PIP / 2:,.0f} pips on half)\n"
-                     f"Stop loss moved to entry ${t['entry']:,.2f} (break-even). "
-                     f"Next target TP2 ${t['tp2']:,.2f}.\n{tail}")
-        save_state(state, "TP1 hit")
+            head = f"✅ <b>{t['side']} XAUUSD closed at TP1 (trailing stop)</b>\nTP{t['hits']} was taken earlier."
+        close_trade(state, head, tail)
+        return
+
+    new_hits = t["hits"]
+    while new_hits < n and reached(t["tp"][new_hits]):
+        new_hits += 1
+    if new_hits == t["hits"]:
+        return
+    t["hits"] = new_hits
+    if new_hits == n:
+        close_trade(state, f"🎯🎯🎯 <b>{t['side']} XAUUSD TP{n} hit</b>\nAll targets reached, trade closed.", tail)
+        return
+    t["sl"] = t["entry"] if new_hits == 1 else t["tp"][new_hits - 2]
+    send_message(f"{'🎯' * new_hits} <b>{t['side']} XAUUSD TP{new_hits} hit</b>\n"
+                 f"Next target TP{new_hits + 1} ${t['tp'][new_hits]:,.2f}.\n{tail}")
+    save_state(state, f"TP{new_hits} hit")
 
 
 def main():

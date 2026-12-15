@@ -1,11 +1,13 @@
 name: XAUUSD alert
 on:
   schedule:
-    - cron: "0 * * * *"
-  workflow_dispatch:
+    - cron: "0 * * * *"     # start a new run every hour
+  workflow_dispatch:         # lets you run it by hand from the Actions tab
 concurrency:
   group: xau-alert
-  cancel-in-progress: true
+  cancel-in-progress: true   # the new hourly run replaces the old one, so no double alerts
+permissions:
+  contents: write   # lets the bot save the open trade and stats to bot_state.json
 jobs:
   alert:
     runs-on: ubuntu-latest
@@ -19,5 +21,6 @@ jobs:
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          INTERVAL_MINUTES: "2"
-          RUN_MINUTES: "90"
+          INTERVAL_MINUTES: "2"     # how often to check the price
+          MOVE_THRESHOLD: "5"       # alert when price moves this many $ from the last alert (0 = alert every check)
+          RUN_MINUTES: "90"         # overlaps the next hourly start in case GitHub is late

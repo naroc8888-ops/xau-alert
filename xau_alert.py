@@ -1,4 +1,5 @@
-import json, os, subprocess, time, urllib.error, urllib.parse, urllib.request
+import email.utils, hashlib, html, json, os, re, subprocess, time, urllib.error, urllib.parse, urllib.request
+import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
 
 PHNOM_PENH = timezone(timedelta(hours=7))
@@ -39,7 +40,8 @@ def send_message(text):
     if not chat_id:
         raise RuntimeError("Secret TELEGRAM_CHAT_ID is missing or empty")
     payload = urllib.parse.urlencode(
-        {"chat_id": chat_id, "text": text, "parse_mode": "HTML"}).encode()
+        {"chat_id": chat_id, "text": text, "parse_mode": "HTML",
+         "disable_web_page_preview": "true"}).encode()
     try:
         result = get_json(f"https://api.telegram.org/bot{token}/sendMessage", data=payload)
     except RuntimeError as e:
@@ -411,6 +413,94 @@ def check_results(state, events):
     return changed
 
 
+# ---------------- Breaking headlines that move gold ----------------
+HEADLINE_EVERY_MIN = int(os.environ.get("HEADLINE_EVERY_MIN", "10"))
+HEADLINE_MAX = int(os.environ.get("HEADLINE_MAX", "5"))  # max headlines per post (anti-spam)
+_GN = "https://news.google.com/rss/search?hl=en-US&gl=US&ceid=US:en&q="
+HEADLINE_FEEDS = [
+    ("📰", _GN + urllib.parse.quote('("gold price" OR "gold prices" OR bullion) when:1h')),
+    ("🏦", _GN + urllib.parse.quote('(Powell OR "Federal Reserve" OR "Fed rate" OR FOMC) when:1h')),
+    ("🛢", _GN + urllib.parse.quote('("oil prices" OR OPEC OR crude) when:1h')),
+    ("⚔️", _GN + urllib.parse.quote('(Iran OR Israel OR Russia OR Ukraine OR China OR Taiwan) (attack OR strike OR missile OR war OR sanctions OR ceasefire) when:1h')),
+    ("🇺🇸", _GN + urllib.parse.quote('Trump (tariff OR tariffs OR "trade deal" OR Fed OR Powell OR sanctions) when:1h')),
+]
+TRUMP_FEED = "https://www.trumpstruth.org/feed?limit=20"
+TRUMP_KEYWORDS = ("tariff", "china", "fed", "powell", "interest rate", "rates", "oil", "gold",
+                  "dollar", "iran", "russia", "ukraine", "israel", "war", "sanction", "trade",
+                  "deal", "economy", "inflation", "stock", "market", "opec", "venezuela", "nato")
+
+
+def get_rss(url):
+    req = urllib.request.Request(url, headers=UA)
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        root = ET.fromstring(resp.read())
+    items = []
+    for it in root.iter("item"):
+        title = html.unescape(re.sub("<[^>]+>", "", it.findtext("title") or "")).strip()
+        desc = html.unescape(re.sub("<[^>]+>", " ", it.findtext("description") or "")).strip()
+        link = (it.findtext("link") or "").strip()
+        try:
+            when = email.utils.parsedate_to_datetime(it.findtext("pubDate") or "")
+        except (TypeError, ValueError):
+            when = None
+        items.append({"title": title, "desc": desc, "link": link, "when": when})
+    return items
+
+
+def _key(text):
+    words = re.sub(r"[^a-z0-9 ]", "", text.lower()).split()
+    return hashlib.md5(" ".join(words[:10]).encode()).hexdigest()[:12]
+
+
+def check_headlines(state):
+    news = state.setdefault("news", {})
+    now = datetime.now(PHNOM_PENH)
+    slot = now.replace(minute=now.minute // HEADLINE_EVERY_MIN * HEADLINE_EVERY_MIN, second=0, microsecond=0)
+    if state.get("headline_slot") == slot:
+        return False
+    first = "headline_slot" not in state
+    state["headline_slot"] = slot
+    seen = news.setdefault("seen", [])
+    fresh, errors = [], []
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=2)
+
+    sources = [(icon, url, False) for icon, url in HEADLINE_FEEDS] + [("🗣", TRUMP_FEED, True)]
+    for icon, url, is_trump in sources:
+        try:
+            items = get_rss(url)
+        except Exception as exc:
+            errors.append(f"{url.split('/')[2]}: {str(exc)[:60]}")
+            continue
+        for it in items[:15]:
+            if it["when"] and it["when"] < cutoff:
+                continue
+            if is_trump:
+                text = (it["desc"] or it["title"])
+                if not any(k in text.lower() for k in TRUMP_KEYWORDS):
+                    continue
+                title = "Trump on Truth Social: " + (text[:220] + ("..." if len(text) > 220 else ""))
+            else:
+                title = it["title"]
+            k = _key(title)
+            if k in seen or any(k == f[2] for f in fresh):
+                continue
+            fresh.append((icon, title, k, it["link"]))
+    if errors:
+        print("::warning::Headline feed problem: " + " | ".join(errors), flush=True)
+    if not fresh:
+        return False
+    seen.extend(f[2] for f in fresh)
+    news["seen"] = seen[-300:]
+    if first:  # don't flood the channel with old headlines when a run starts
+        return True
+    lines = [f'{icon} <a href="{html.escape(link, quote=True)}">{html.escape(title)}</a>'
+             for icon, title, _, link in fresh[:HEADLINE_MAX]]
+    more = f"\n<i>+{len(fresh) - HEADLINE_MAX} more</i>" if len(fresh) > HEADLINE_MAX else ""
+    send_message(f"⚡ <b>Gold-moving headlines</b>  ({now:%H:%M} Phnom Penh)\n\n" +
+                 "\n\n".join(lines) + more)
+    return True
+
+
 def check_news(state):
     news = state.setdefault("news", {})
     events = get_news(state)
@@ -440,6 +530,14 @@ def check_news(state):
                          f"{event_line(e)}")
             sent.append(e["id"])
             changed = True
+    # 3) Breaking headlines (Trump posts, Fed, oil, geopolitics)
+    if os.environ.get("HEADLINES", "1") == "1":
+        try:
+            if check_headlines(state):
+                changed = True
+        except Exception as exc:
+            print(f"::warning::Headline check failed: {exc}", flush=True)
+
     # 3) Actual results after release
     try:
         if check_results(state, events):
@@ -463,10 +561,18 @@ def main():
         status = "ok" if n else "empty"
     except Exception as exc:
         status = f"error: {str(exc)[:80]}"
+    hl = []
+    for name, url in [("google", HEADLINE_FEEDS[0][1]), ("truth", TRUMP_FEED)]:
+        try:
+            get_rss(url)
+            hl.append(f"{name} ok")
+        except Exception as exc:
+            hl.append(f"{name} error {str(exc)[:40]}")
+    status += "; headlines: " + ", ".join(hl)
     print(f"::notice::Results feed: {status}", flush=True)
     if state["news"].get("results_feed") != status:
         state["news"]["results_feed"] = status
-        save_state(state, f"Results feed: {status}")
+        save_state(state, f"Feeds: {status}")
     while True:
         try:
             spot = check(state)

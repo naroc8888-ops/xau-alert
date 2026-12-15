@@ -1,5 +1,4 @@
-import email.utils, hashlib, html, json, os, re, subprocess, time, urllib.error, urllib.parse, urllib.request
-import xml.etree.ElementTree as ET
+import json, os, subprocess, time, urllib.error, urllib.parse, urllib.request
 from datetime import datetime, timedelta, timezone
 
 PHNOM_PENH = timezone(timedelta(hours=7))
@@ -140,6 +139,64 @@ def find_signal(rows):
     return None
 
 
+def assess(rows, side, state):
+    """Rule-based confidence score (0-100) from indicator agreement, plus a risk level.
+    It is NOT a win probability."""
+    closes = [r[4] for r in rows]
+    buy = side == "BUY"
+    d = 1 if buy else -1
+    e50 = ema(closes, 50)
+    r = rsi(closes)[-1]
+    trs = [rows[0][2] - rows[0][3]] + [max(rows[i][2] - rows[i][3], abs(rows[i][2] - rows[i - 1][4]),
+                                         abs(rows[i][3] - rows[i - 1][4])) for i in range(1, len(rows))]
+    a_now = ema(trs, 14)[-1]
+    a_avg = sum(trs[-100:]) / len(trs[-100:])
+    vol = a_now / a_avg if a_avg else 1.0
+
+    score, good, bad = 40, [], []
+    dist = d * (closes[-1] - e50[-1]) / a_now if a_now else 0
+    if dist > 0:
+        score += min(15, round(dist * 5)); good.append("Price on the right side of EMA 50")
+    if d * (e50[-1] - e50[-6]) > 0:
+        score += 10; good.append("15m trend slope agrees")
+    else:
+        score -= 5; bad.append("15m trend slope is flat/against")
+    rs = r if buy else 100 - r
+    if 55 <= rs <= 70:
+        score += 10; good.append(f"RSI {r:.0f} shows healthy momentum")
+    elif rs > 75:
+        score -= 10; bad.append(f"RSI {r:.0f} is stretched (over{'bought' if buy else 'sold'})")
+    try:
+        h = [x[4] for x in get_candles("60m")]
+        if len(h) >= 50:
+            if d * (h[-1] - ema(h, 50)[-1]) > 0:
+                score += 15; good.append("1-hour trend agrees")
+            else:
+                score -= 15; bad.append("1-hour trend is against this trade")
+    except Exception:
+        pass
+    if vol > 1.5:
+        score -= 10; bad.append(f"Volatility is high ({vol:.1f}x normal)")
+
+    now = datetime.now(PHNOM_PENH)
+    soon = [e for e in state.get("_news_cache", {}).get("events", [])
+            if now <= e["when"] <= now + timedelta(hours=3)]
+    near = [e for e in soon if e["when"] <= now + timedelta(hours=1)]
+    if near:
+        score -= 15; bad.append(f"Red news within 1 hour: {near[0]['title']} at {near[0]['when']:%H:%M}")
+    elif soon:
+        bad.append(f"Red news later: {soon[0]['title']} at {soon[0]['when']:%H:%M}")
+
+    score = max(5, min(95, score))
+    if near or vol > 1.5 or score < 45:
+        risk = "🔴 HIGH"
+    elif score >= 70 and vol < 1.1 and not soon:
+        risk = "🟢 LOW"
+    else:
+        risk = "🟡 MEDIUM"
+    return score, risk, good, bad
+
+
 def check_signal(state, spot):
     tf = os.environ.get("SIGNAL_TIMEFRAME", "15m")
     rows = get_candles(tf)
@@ -170,8 +227,15 @@ def check_signal(state, spot):
              f"Stop loss: <b>${sl:,.2f}</b>  (-{sl_d / PIP:,.0f} pips)"]
     for i, (lvl, x) in enumerate(zip(tp, tps), 1):
         lines.append(f"TP{i}: <b>${lvl:,.2f}</b>  (+{x / PIP:,.0f} pips)")
+    try:
+        score, risk, good, bad = assess(rows, side, state)
+        lines += ["", f"Confidence: <b>{score}%</b>   |   Risk: <b>{risk}</b>"]
+        lines += [f"✅ {g}" for g in good[:3]] + [f"⚠️ {b}" for b in bad[:3]]
+        lines.append("")
+    except Exception as exc:
+        print(f"::warning::Risk assessment failed: {exc}", flush=True)
     lines += [f"Time: {now} (Phnom Penh)",
-              "<i>Automated signal, not financial advice.</i>"]
+              "<i>Confidence is a rule-based score from indicator agreement, not a win probability. Not financial advice.</i>"]
     send_message("\n".join(lines))
     state["trade"] = {"side": side, "entry": round(entry, 2), "sl": round(sl, 2),
                       "sl0": round(sl, 2), "tp": [round(x, 2) for x in tp],
@@ -413,94 +477,6 @@ def check_results(state, events):
     return changed
 
 
-# ---------------- Breaking headlines that move gold ----------------
-HEADLINE_EVERY_MIN = int(os.environ.get("HEADLINE_EVERY_MIN", "10"))
-HEADLINE_MAX = int(os.environ.get("HEADLINE_MAX", "5"))  # max headlines per post (anti-spam)
-_GN = "https://news.google.com/rss/search?hl=en-US&gl=US&ceid=US:en&q="
-HEADLINE_FEEDS = [
-    ("📰", _GN + urllib.parse.quote('("gold price" OR "gold prices" OR bullion) when:1h')),
-    ("🏦", _GN + urllib.parse.quote('(Powell OR "Federal Reserve" OR "Fed rate" OR FOMC) when:1h')),
-    ("🛢", _GN + urllib.parse.quote('("oil prices" OR OPEC OR crude) when:1h')),
-    ("⚔️", _GN + urllib.parse.quote('(Iran OR Israel OR Russia OR Ukraine OR China OR Taiwan) (attack OR strike OR missile OR war OR sanctions OR ceasefire) when:1h')),
-    ("🇺🇸", _GN + urllib.parse.quote('Trump (tariff OR tariffs OR "trade deal" OR Fed OR Powell OR sanctions) when:1h')),
-]
-TRUMP_FEED = "https://www.trumpstruth.org/feed?limit=20"
-TRUMP_KEYWORDS = ("tariff", "china", "fed", "powell", "interest rate", "rates", "oil", "gold",
-                  "dollar", "iran", "russia", "ukraine", "israel", "war", "sanction", "trade",
-                  "deal", "economy", "inflation", "stock", "market", "opec", "venezuela", "nato")
-
-
-def get_rss(url):
-    req = urllib.request.Request(url, headers=UA)
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        root = ET.fromstring(resp.read())
-    items = []
-    for it in root.iter("item"):
-        title = html.unescape(re.sub("<[^>]+>", "", it.findtext("title") or "")).strip()
-        desc = html.unescape(re.sub("<[^>]+>", " ", it.findtext("description") or "")).strip()
-        link = (it.findtext("link") or "").strip()
-        try:
-            when = email.utils.parsedate_to_datetime(it.findtext("pubDate") or "")
-        except (TypeError, ValueError):
-            when = None
-        items.append({"title": title, "desc": desc, "link": link, "when": when})
-    return items
-
-
-def _key(text):
-    words = re.sub(r"[^a-z0-9 ]", "", text.lower()).split()
-    return hashlib.md5(" ".join(words[:10]).encode()).hexdigest()[:12]
-
-
-def check_headlines(state):
-    news = state.setdefault("news", {})
-    now = datetime.now(PHNOM_PENH)
-    slot = now.replace(minute=now.minute // HEADLINE_EVERY_MIN * HEADLINE_EVERY_MIN, second=0, microsecond=0)
-    if state.get("headline_slot") == slot:
-        return False
-    first = "headline_slot" not in state
-    state["headline_slot"] = slot
-    seen = news.setdefault("seen", [])
-    fresh, errors = [], []
-    cutoff = datetime.now(timezone.utc) - timedelta(hours=2)
-
-    sources = [(icon, url, False) for icon, url in HEADLINE_FEEDS] + [("🗣", TRUMP_FEED, True)]
-    for icon, url, is_trump in sources:
-        try:
-            items = get_rss(url)
-        except Exception as exc:
-            errors.append(f"{url.split('/')[2]}: {str(exc)[:60]}")
-            continue
-        for it in items[:15]:
-            if it["when"] and it["when"] < cutoff:
-                continue
-            if is_trump:
-                text = (it["desc"] or it["title"])
-                if not any(k in text.lower() for k in TRUMP_KEYWORDS):
-                    continue
-                title = "Trump on Truth Social: " + (text[:220] + ("..." if len(text) > 220 else ""))
-            else:
-                title = it["title"]
-            k = _key(title)
-            if k in seen or any(k == f[2] for f in fresh):
-                continue
-            fresh.append((icon, title, k, it["link"]))
-    if errors:
-        print("::warning::Headline feed problem: " + " | ".join(errors), flush=True)
-    if not fresh:
-        return False
-    seen.extend(f[2] for f in fresh)
-    news["seen"] = seen[-300:]
-    if first:  # don't flood the channel with old headlines when a run starts
-        return True
-    lines = [f'{icon} <a href="{html.escape(link, quote=True)}">{html.escape(title)}</a>'
-             for icon, title, _, link in fresh[:HEADLINE_MAX]]
-    more = f"\n<i>+{len(fresh) - HEADLINE_MAX} more</i>" if len(fresh) > HEADLINE_MAX else ""
-    send_message(f"⚡ <b>Gold-moving headlines</b>  ({now:%H:%M} Phnom Penh)\n\n" +
-                 "\n\n".join(lines) + more)
-    return True
-
-
 def check_news(state):
     news = state.setdefault("news", {})
     events = get_news(state)
@@ -530,14 +506,6 @@ def check_news(state):
                          f"{event_line(e)}")
             sent.append(e["id"])
             changed = True
-    # 3) Breaking headlines (Trump posts, Fed, oil, geopolitics)
-    if os.environ.get("HEADLINES", "1") == "1":
-        try:
-            if check_headlines(state):
-                changed = True
-        except Exception as exc:
-            print(f"::warning::Headline check failed: {exc}", flush=True)
-
     # 3) Actual results after release
     try:
         if check_results(state, events):
@@ -561,14 +529,6 @@ def main():
         status = "ok" if n else "empty"
     except Exception as exc:
         status = f"error: {str(exc)[:80]}"
-    hl = []
-    for name, url in [("google", HEADLINE_FEEDS[0][1]), ("truth", TRUMP_FEED)]:
-        try:
-            get_rss(url)
-            hl.append(f"{name} ok")
-        except Exception as exc:
-            hl.append(f"{name} error {str(exc)[:40]}")
-    status += "; headlines: " + ", ".join(hl)
     print(f"::notice::Results feed: {status}", flush=True)
     if state["news"].get("results_feed") != status:
         state["news"]["results_feed"] = status

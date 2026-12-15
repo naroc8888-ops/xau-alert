@@ -348,6 +348,74 @@ def event_line(e):
             f"      Forecast: {e['forecast']}  |  Previous: {e['previous']}")
 
 
+# ---------------- Released results (biquote.io, free, no key) ----------------
+RESULTS_URL = "https://biquote.io/api/calendar?importance=high&countries=US"
+RESULT_WAIT_MIN = 45  # stop waiting for a result this long after release time
+LOWER_IS_BETTER = ("unemployment", "jobless", "claims")  # higher number = bad for USD
+
+
+def fmt_val(v, unit=None, mult=None):
+    if v is None:
+        return "-"
+    suffix = {"thousands": "K", "millions": "M", "billions": "B"}.get(mult or "", "")
+    pct = "%" if unit == "percent" else ""
+    return f"{v:,.2f}".rstrip("0").rstrip(".") + suffix + pct
+
+
+def result_line(r):
+    a, f = r.get("actual"), r.get("forecast")
+    line = (f"<b>{r.get('name', '')}</b>\n"
+            f"Actual: <b>{fmt_val(a, r.get('unit'), r.get('multiplier'))}</b>  |  "
+            f"Forecast: {fmt_val(f, r.get('unit'), r.get('multiplier'))}  |  "
+            f"Previous: {fmt_val(r.get('previous'), r.get('unit'), r.get('multiplier'))}")
+    if a is not None and f is not None and a != f:
+        good_usd = (a < f) if any(k in r.get("name", "").lower() for k in LOWER_IS_BETTER) else (a > f)
+        line += ("\n💵 Better than forecast for USD, usually 🔻 bearish for gold" if good_usd
+                 else "\n💵 Worse than forecast for USD, usually 🔺 bullish for gold")
+    elif a is not None and f is not None:
+        line += "\n➖ In line with forecast"
+    return line
+
+
+def check_results(state, events):
+    news = state.setdefault("news", {})
+    done = news.setdefault("results", [])
+    now = datetime.now(timezone.utc)
+    slots = sorted({e["when"].astimezone(timezone.utc).replace(second=0, microsecond=0)
+                    for e in events})
+    pending = [t for t in slots
+               if t.isoformat() not in done and 1 <= (now - t).total_seconds() / 60 <= RESULT_WAIT_MIN]
+    if not pending:
+        return False
+    rows = get_json(RESULTS_URL)
+    changed = False
+    for slot in pending:
+        mins = (now - slot).total_seconds() / 60
+        here = []
+        for r in rows:
+            try:
+                t = datetime.fromisoformat(r["time"].replace("Z", "+00:00")).replace(second=0, microsecond=0)
+            except (KeyError, ValueError):
+                continue
+            if t == slot and r.get("type", "indicator") != "holiday":
+                here.append(r)
+        released = [r for r in here if r.get("actual") is not None]
+        ready = here and (len(released) == len(here) or (released and mins >= 15))
+        if ready:
+            local = slot.astimezone(PHNOM_PENH)
+            body = "\n\n".join(result_line(r) for r in released)
+            send_message(f"📢 <b>News result released</b>  ({local:%a %H:%M} Phnom Penh)\n\n{body}\n\n"
+                         f"<i>Hints are general rules, not financial advice.</i>")
+            done.append(slot.isoformat())
+            changed = True
+        elif mins >= RESULT_WAIT_MIN - 2:
+            print(f"::warning::No result found for news at {slot.isoformat()}", flush=True)
+            done.append(slot.isoformat())
+            changed = True
+    news["results"] = done[-50:]
+    return changed
+
+
 def check_news(state):
     news = state.setdefault("news", {})
     events = get_news(state)
@@ -377,6 +445,12 @@ def check_news(state):
                          f"{event_line(e)}")
             sent.append(e["id"])
             changed = True
+    # 3) Actual results after release
+    try:
+        if check_results(state, events):
+            changed = True
+    except Exception as exc:
+        print(f"::warning::Result check failed: {exc}", flush=True)
     if changed:
         news["alerted"] = sent[-50:]
         save_state(state, "News alert")
@@ -389,6 +463,15 @@ def main():
     first = True
     trade, stats = load_saved()
     state = {"trade": trade, "stats": stats, "news": load_news_state()}
+    try:  # quick check that the results feed works; saved only when its status changes
+        n = len(get_json(RESULTS_URL))
+        status = "ok" if n else "empty"
+    except Exception as exc:
+        status = f"error: {str(exc)[:80]}"
+    print(f"::notice::Results feed: {status}", flush=True)
+    if state["news"].get("results_feed") != status:
+        state["news"]["results_feed"] = status
+        save_state(state, f"Results feed: {status}")
     while True:
         try:
             spot = check(state)

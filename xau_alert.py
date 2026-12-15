@@ -1,4 +1,4 @@
-import json, os, time, urllib.error, urllib.parse, urllib.request
+import json, os, subprocess, time, urllib.error, urllib.parse, urllib.request
 from datetime import datetime, timedelta, timezone
 
 PHNOM_PENH = timezone(timedelta(hours=7))
@@ -51,13 +51,15 @@ def check(state):
     """Get the price and send a message if needed. state keeps the last alerted price."""
     threshold = float(os.environ.get("MOVE_THRESHOLD", "5"))
     price = get_price()
+    if os.environ.get("MOVE_ALERTS", "1") != "1":
+        return price
     now = datetime.now(PHNOM_PENH).strftime("%d %b %Y, %H:%M")
     last = state.get("last")
 
     if last is None and os.environ.get("START_POST", "0") != "1":
         state["last"] = price  # quietly remember the starting price, no post
         print(f"Start price: ${price:,.2f} (no post)", flush=True)
-        return
+        return price
     if last is None:
         title = "🟡 <b>XAUUSD Gold Spot</b>"
         extra = f"Next alert when price moves ${threshold:g} or more" if threshold > 0 else ""
@@ -65,7 +67,7 @@ def check(state):
         change = price - last
         if threshold > 0 and abs(change) < threshold:
             print(f"No alert: ${price:,.2f} ({change:+.2f} since last alert)", flush=True)
-            return
+            return price
         arrow = "🟢 ▲" if change >= 0 else "🔴 ▼"
         title = f"{arrow} <b>XAUUSD {'UP' if change >= 0 else 'DOWN'} ${abs(change):,.2f}</b>"
         extra = f"Last alert: ${last:,.2f}"
@@ -76,6 +78,214 @@ def check(state):
     send_message(text)
     state["last"] = price
     print(f"Sent: ${price:,.2f} at {now}", flush=True)
+    return price
+
+
+# ---------------- Trading signals ----------------
+# Candles: Yahoo Finance gold futures (GC=F). Futures trade a little above spot,
+# Entry uses the live XAUUSD spot price; SL/TP distances come from futures ATR.
+CANDLE_URL = "https://query1.finance.yahoo.com/v8/finance/chart/GC=F?interval={tf}&range=5d"
+
+
+def get_candles(tf):
+    d = get_json(CANDLE_URL.format(tf=tf))["chart"]["result"][0]
+    q = d["indicators"]["quote"][0]
+    rows = []
+    for t, o, h, l, c in zip(d["timestamp"], q["open"], q["high"], q["low"], q["close"]):
+        if None not in (o, h, l, c):
+            rows.append((t, o, h, l, c))
+    return rows[:-1]  # drop the candle that is still forming
+
+
+def ema(values, n):
+    k, out = 2 / (n + 1), []
+    for v in values:
+        out.append(v if not out else v * k + out[-1] * (1 - k))
+    return out
+
+
+def rsi(closes, n=14):
+    gains = losses = 0.0
+    out = [50.0] * len(closes)
+    for i in range(1, len(closes)):
+        ch = closes[i] - closes[i - 1]
+        g, l = max(ch, 0), max(-ch, 0)
+        if i <= n:
+            gains += g / n; losses += l / n
+        else:
+            gains = (gains * (n - 1) + g) / n; losses = (losses * (n - 1) + l) / n
+        if i >= n:
+            out[i] = 100.0 if losses == 0 else 100 - 100 / (1 + gains / losses)
+    return out
+
+
+def atr(rows, n=14):
+    trs = [rows[0][2] - rows[0][3]]
+    for i in range(1, len(rows)):
+        h, l, pc = rows[i][2], rows[i][3], rows[i - 1][4]
+        trs.append(max(h - l, abs(h - pc), abs(l - pc)))
+    return ema(trs, n)[-1]
+
+
+def find_signal(rows):
+    """EMA 9/21 cross on the last closed candle, in the direction of EMA 50, confirmed by RSI."""
+    closes = [r[4] for r in rows]
+    if len(closes) < 60:
+        return None
+    f, s, t, r = ema(closes, 9), ema(closes, 21), ema(closes, 50), rsi(closes)
+    up = f[-2] <= s[-2] and f[-1] > s[-1]
+    down = f[-2] >= s[-2] and f[-1] < s[-1]
+    if up and closes[-1] > t[-1] and r[-1] > 50:
+        return "BUY", closes[-1], atr(rows), r[-1]
+    if down and closes[-1] < t[-1] and r[-1] < 50:
+        return "SELL", closes[-1], atr(rows), r[-1]
+    return None
+
+
+def check_signal(state, spot):
+    tf = os.environ.get("SIGNAL_TIMEFRAME", "15m")
+    sl_atr = float(os.environ.get("SL_ATR", "1.5"))
+    rows = get_candles(tf)
+    last_time = rows[-1][0]
+    if state.get("candle") is None:  # first check of this run: just remember, don't repeat old signals
+        state["candle"] = last_time
+        return
+    if last_time == state["candle"]:
+        return  # no new closed candle yet
+    state["candle"] = last_time
+    if state.get("trade"):
+        print("Trade still open, skipping new signals", flush=True)
+        return
+    sig = find_signal(rows)
+    if not sig:
+        print(f"No signal on {tf} candle {last_time}", flush=True)
+        return
+    side, fut_close, a, r = sig
+    entry = spot if spot else fut_close
+    risk = a * sl_atr
+    if side == "BUY":
+        sl, tp1, tp2 = entry - risk, entry + risk, entry + 2 * risk
+        head = "🟢 <b>BUY SIGNAL  XAUUSD</b>"
+    else:
+        sl, tp1, tp2 = entry + risk, entry - risk, entry - 2 * risk
+        head = "🔴 <b>SELL SIGNAL  XAUUSD</b>"
+    now = datetime.now(PHNOM_PENH).strftime("%d %b %Y, %H:%M")
+    text = (f"{head}\n"
+            f"Entry: <b>${entry:,.2f}</b>\n"
+            f"Stop loss: <b>${sl:,.2f}</b>  (${risk:,.2f})\n"
+            f"Take profit 1: <b>${tp1:,.2f}</b>  (1:1)\n"
+            f"Take profit 2: <b>${tp2:,.2f}</b>  (1:2)\n"
+            f"Reason: EMA 9/21 cross on {tf}, with EMA 50 trend, RSI {r:.0f}\n"
+            f"Time: {now} (Phnom Penh)\n"
+            f"<i>Automated signal, not financial advice.</i>")
+    send_message(text)
+    state["trade"] = {"side": side, "entry": round(entry, 2), "sl": round(sl, 2),
+                      "tp1": round(tp1, 2), "tp2": round(tp2, 2), "tp1_hit": False,
+                      "opened": now}
+    save_state(state, f"Open {side} trade")
+    print(f"Signal sent: {side} {entry:.2f}", flush=True)
+
+
+# ---------------- Open trade + statistics ----------------
+STATE_FILE = "bot_state.json"  # saved in the repo so it survives the hourly restart
+
+
+def load_saved():
+    try:
+        with open(STATE_FILE) as f:
+            d = json.load(f)
+    except (FileNotFoundError, ValueError):
+        d = {}
+    stats = {"tp2": 0, "be": 0, "sl": 0, "pips_won": 0.0, "pips_lost": 0.0}
+    stats.update(d.get("stats") or {})
+    return d.get("trade") or None, stats
+
+
+def save_state(state, msg):
+    with open(STATE_FILE, "w") as f:
+        json.dump({"trade": state.get("trade"), "stats": state["stats"]}, f, indent=1)
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        return
+    cmds = [["git", "config", "user.name", "xau-alert-bot"],
+            ["git", "config", "user.email", "xau-alert-bot@users.noreply.github.com"],
+            ["git", "add", STATE_FILE],
+            ["git", "commit", "-m", msg],
+            ["git", "pull", "--rebase", "-X", "theirs"],
+            ["git", "push"]]
+    for c in cmds:
+        r = subprocess.run(c, capture_output=True, text=True)
+        if r.returncode != 0 and c[1] != "commit":
+            print(f"::warning::Could not save state ({' '.join(c[:2])}): {r.stderr.strip()[:200]}", flush=True)
+            return
+
+
+PIP = float(os.environ.get("PIP_SIZE", "0.1"))  # gold: 1 pip = $0.10 at most brokers
+
+
+def trade_pips(t, result):
+    """Half the position closes at TP1, the rest at TP2 / break-even. SL before TP1 = full loss."""
+    tp1 = abs(t["tp1"] - t["entry"]) / PIP
+    tp2 = abs(t["tp2"] - t["entry"]) / PIP
+    risk = abs(t.get("sl0", t["sl"]) - t["entry"]) / PIP
+    if result == "tp2":
+        return (tp1 + tp2) / 2
+    if result == "be":
+        return tp1 / 2
+    return -risk
+
+
+def stats_text(st):
+    wins, losses = st["tp2"] + st["be"], st["sl"]
+    total = wins + losses
+    rate = f"{wins / total * 100:.0f}%" if total else "-"
+    net = st["pips_won"] - st["pips_lost"]
+    return (f"📊 <b>Stats:</b> {wins} win / {losses} loss  (win rate {rate})\n"
+            f"TP2: {st['tp2']}  |  TP1 then break-even: {st['be']}  |  SL: {st['sl']}\n"
+            f"Pips won: +{st['pips_won']:,.0f}  |  Pips lost: -{st['pips_lost']:,.0f}\n"
+            f"Net: <b>{net:+,.0f} pips</b>")
+
+
+def close_trade(state, result, head, tail):
+    t, st = state["trade"], state["stats"]
+    pips = trade_pips(t, result)
+    st[result] += 1
+    if pips >= 0:
+        st["pips_won"] = round(st["pips_won"] + pips, 1)
+    else:
+        st["pips_lost"] = round(st["pips_lost"] - pips, 1)
+    state["trade"] = None
+    send_message(f"{head}\nResult: <b>{pips:+,.0f} pips</b>\n{tail}\n\n{stats_text(st)}")
+    save_state(state, f"Close trade ({result})")
+
+
+def watch_trade(state, price):
+    """Alert when TP1, TP2 or SL is hit. After TP1 the stop moves to entry (break-even)."""
+    t = state.get("trade")
+    if not t or price is None:
+        return
+    buy = t["side"] == "BUY"
+    reached = (lambda lvl: price >= lvl) if buy else (lambda lvl: price <= lvl)
+    stopped = (lambda lvl: price <= lvl) if buy else (lambda lvl: price >= lvl)
+    pnl = (price - t["entry"]) if buy else (t["entry"] - price)
+    now = datetime.now(PHNOM_PENH).strftime("%d %b %Y, %H:%M")
+    tail = f"Price: <b>${price:,.2f}</b>  ({pnl:+,.2f})\nEntry: ${t['entry']:,.2f}\nTime: {now} (Phnom Penh)"
+
+    if stopped(t["sl"]):
+        if t.get("tp1_hit"):
+            head = f"⚪ <b>{t['side']} XAUUSD closed at break-even</b>\nTP1 was taken earlier."
+        else:
+            head = f"❌ <b>{t['side']} XAUUSD STOP LOSS hit</b>"
+        close_trade(state, "be" if t.get("tp1_hit") else "sl", head, tail)
+    elif reached(t["tp2"]):
+        close_trade(state, "tp2", f"🎯🎯 <b>{t['side']} XAUUSD TP2 hit</b>\nTrade closed in full profit.", tail)
+    elif not t.get("tp1_hit") and reached(t["tp1"]):
+        t["tp1_hit"] = True
+        t["sl0"] = t["sl"]
+        t["sl"] = t["entry"]
+        send_message(f"🎯 <b>{t['side']} XAUUSD TP1 hit</b>  (+{abs(t['tp1'] - t['entry']) / PIP / 2:,.0f} pips on half)\n"
+                     f"Stop loss moved to entry ${t['entry']:,.2f} (break-even). "
+                     f"Next target TP2 ${t['tp2']:,.2f}.\n{tail}")
+        save_state(state, "TP1 hit")
 
 
 def main():
@@ -83,10 +293,20 @@ def main():
     run_for = int(os.environ.get("RUN_MINUTES", "0")) * 60
     stop_at = time.time() + run_for
     first = True
-    state = {}
+    trade, stats = load_saved()
+    state = {"trade": trade, "stats": stats}
     while True:
         try:
-            check(state)
+            spot = check(state)
+            try:
+                watch_trade(state, spot)
+            except Exception as exc:
+                print(f"::warning::Trade check failed: {exc}", flush=True)
+            if os.environ.get("SIGNALS", "1") == "1":
+                try:
+                    check_signal(state, spot)
+                except Exception as exc:
+                    print(f"::warning::Signal check failed: {exc}", flush=True)
         except Exception as exc:
             print(f"::error::Failed: {exc}", flush=True)
             if first or run_for == 0:

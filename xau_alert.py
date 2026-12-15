@@ -196,16 +196,19 @@ def load_saved():
     stats = {"tp1": 0, "tp2": 0, "tp3": 0, "sl": 0, "pips_won": 0.0, "pips_lost": 0.0}
     stats.update(d.get("stats") or {})
     stats["tp1"] += stats.pop("be", 0)  # older version name
+    news = d.get("news") or {}
     trade = d.get("trade")
     if trade and "tp" not in trade:  # trade from the older 2-TP version: drop it
         trade = None
     d["trade"] = trade
+    d["news"] = news
     return d.get("trade") or None, stats
 
 
 def save_state(state, msg):
     with open(STATE_FILE, "w") as f:
-        json.dump({"trade": state.get("trade"), "stats": state["stats"]}, f, indent=1)
+        json.dump({"trade": state.get("trade"), "stats": state["stats"],
+                   "news": state.get("news", {})}, f, indent=1)
     if os.environ.get("GITHUB_ACTIONS") != "true":
         return
     cmds = [["git", "config", "user.name", "xau-alert-bot"],
@@ -304,16 +307,96 @@ def watch_trade(state, price):
     save_state(state, f"TP{new_hits} hit")
 
 
+# ---------------- Red-impact news (Forex Factory) ----------------
+NEWS_URL = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
+NEWS_HEADS_UP_MIN = int(os.environ.get("NEWS_HEADS_UP_MIN", "15"))
+NEWS_DAILY_HOUR = int(os.environ.get("NEWS_DAILY_HOUR", "7"))  # Phnom Penh time
+NEWS_REFRESH_SEC = 30 * 60  # the feed asks for light use, so refresh at most every 30 min
+
+
+def load_news_state():
+    try:
+        with open(STATE_FILE) as f:
+            return json.load(f).get("news") or {}
+    except (FileNotFoundError, ValueError):
+        return {}
+
+
+def get_news(state):
+    cache = state.setdefault("_news_cache", {"at": 0, "events": []})
+    if time.time() - cache["at"] > NEWS_REFRESH_SEC:
+        cache["at"] = time.time()
+        raw = get_json(NEWS_URL)
+        events = []
+        for e in raw:
+            if e.get("country") != "USD" or e.get("impact") != "High":
+                continue
+            try:
+                when = datetime.fromisoformat(e["date"]).astimezone(PHNOM_PENH)
+            except (KeyError, ValueError):
+                continue
+            events.append({"id": f"{e['date']}|{e.get('title')}", "when": when,
+                           "title": e.get("title", ""), "forecast": e.get("forecast") or "-",
+                           "previous": e.get("previous") or "-"})
+        cache["events"] = sorted(events, key=lambda x: x["when"])
+        print(f"::notice::News feed OK: {len(events)} red USD events this week", flush=True)
+    return cache["events"]
+
+
+def event_line(e):
+    return (f"🔴 <b>{e['when']:%a %H:%M}</b>  {e['title']}\n"
+            f"      Forecast: {e['forecast']}  |  Previous: {e['previous']}")
+
+
+def check_news(state):
+    news = state.setdefault("news", {})
+    events = get_news(state)
+    now = datetime.now(PHNOM_PENH)
+    changed = False
+
+    # 1) Daily list of today's red news
+    today = now.strftime("%Y-%m-%d")
+    if now.hour >= NEWS_DAILY_HOUR and news.get("daily") != today:
+        # next 24 hours, so late-night US news (e.g. FOMC at 01:00-02:00) is included
+        todays = [e for e in events if now <= e["when"] < now + timedelta(hours=24)]
+        if todays:
+            body = "\n".join(event_line(e) for e in todays)
+        else:
+            body = "No red-impact USD news in the next 24 hours."
+        send_message(f"📰 <b>Red news for XAUUSD, next 24 hours</b>  ({now:%a %d %b})\n"
+                     f"Times are Phnom Penh time.\n\n{body}")
+        news["daily"] = today
+        changed = True
+
+    # 2) Heads-up shortly before each event
+    sent = news.setdefault("alerted", [])
+    for e in events:
+        mins = (e["when"] - now).total_seconds() / 60
+        if 0 < mins <= NEWS_HEADS_UP_MIN and e["id"] not in sent:
+            send_message(f"⚠️ <b>Red news in {mins:.0f} min</b>, XAUUSD may move fast\n\n"
+                         f"{event_line(e)}")
+            sent.append(e["id"])
+            changed = True
+    if changed:
+        news["alerted"] = sent[-50:]
+        save_state(state, "News alert")
+
+
 def main():
     interval = int(os.environ.get("INTERVAL_MINUTES", "2")) * 60
     run_for = int(os.environ.get("RUN_MINUTES", "0")) * 60
     stop_at = time.time() + run_for
     first = True
     trade, stats = load_saved()
-    state = {"trade": trade, "stats": stats}
+    state = {"trade": trade, "stats": stats, "news": load_news_state()}
     while True:
         try:
             spot = check(state)
+            if os.environ.get("NEWS", "1") == "1":
+                try:
+                    check_news(state)
+                except Exception as exc:
+                    print(f"::warning::News check failed: {exc}", flush=True)
             try:
                 watch_trade(state, spot)
             except Exception as exc:

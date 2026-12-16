@@ -84,7 +84,31 @@ def check(state):
 CANDLE_URL = "https://query1.finance.yahoo.com/v8/finance/chart/GC=F?interval={tf}&range=5d"
 
 
+OANDA_URL = "https://api-fxpractice.oanda.com/v3/instruments/XAU_USD/candles?price=M&count=500&granularity={g}"
+
+
+def get_candles_oanda(tf, token):
+    g = {"5m": "M5", "15m": "M15", "60m": "H1", "1h": "H1"}[tf]
+    req = urllib.request.Request(OANDA_URL.format(g=g), headers={**UA, "Authorization": f"Bearer {token}"})
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        data = json.load(resp)
+    rows = []
+    for c in data["candles"]:
+        if not c.get("complete"):
+            continue  # skip the candle that is still forming
+        t = int(datetime.fromisoformat(c["time"][:19] + "+00:00").timestamp())
+        m = c["mid"]
+        rows.append((t, float(m["o"]), float(m["h"]), float(m["l"]), float(m["c"])))
+    return rows
+
+
 def get_candles(tf):
+    token = os.environ.get("OANDA_TOKEN", "").strip()
+    if token:  # real-time XAUUSD candles from a free OANDA demo account
+        try:
+            return get_candles_oanda(tf, token)
+        except Exception as exc:
+            print(f"::warning::OANDA candles failed, using Yahoo: {str(exc)[:120]}", flush=True)
     d = get_json(CANDLE_URL.format(tf=tf))["chart"]["result"][0]
     q = d["indicators"]["quote"][0]
     rows = []
@@ -263,6 +287,8 @@ def load_saved():
     stats = {"tp1": 0, "tp2": 0, "tp3": 0, "sl": 0, "pips_won": 0.0, "pips_lost": 0.0}
     stats.update(d.get("stats") or {})
     stats["tp1"] += stats.pop("be", 0)  # older version name
+    if "wins" not in stats:  # older versions counted any TP as a win
+        stats["wins"], stats["losses"] = stats["tp1"] + stats["tp2"] + stats["tp3"], stats["sl"]
     news = d.get("news") or {}
     trade = d.get("trade")
     if trade and "tp" not in trade:  # trade from the older 2-TP version: drop it
@@ -310,9 +336,8 @@ def tp_line(st, k, total):
 
 
 def stats_text(st):
-    wins = st["tp1"] + st["tp2"] + st["tp3"]
-    losses = st["sl"]
-    total = wins + losses
+    wins, losses = st["wins"], st["losses"]  # by trade result in pips
+    total = st["tp1"] + st["tp2"] + st["tp3"] + st["sl"]
     rate = f"{wins / total * 100:.0f}%" if total else "-"
     net = st["pips_won"] - st["pips_lost"]
     return (f"📊 <b>Stats:</b> {wins} win / {losses} loss  (win rate {rate})\n"
@@ -326,6 +351,7 @@ def close_trade(state, head, tail):
     pips = trade_pips(t)
     result = f"tp{t['hits']}" if t["hits"] else "sl"
     st[result] += 1
+    st["wins" if pips > 0 else "losses"] += 1
     if pips >= 0:
         st["pips_won"] = round(st["pips_won"] + pips, 1)
     else:
@@ -336,7 +362,7 @@ def close_trade(state, head, tail):
 
 
 def watch_trade(state, price):
-    """TP1 hit: stop moves to entry. TP2 hit: stop moves to TP1. TP3 hit: trade closed."""
+    """Stop loss stays where it was set. 1/3 closes at each TP; TP3 or SL ends the trade."""
     t = state.get("trade")
     if not t or price is None:
         return
@@ -350,12 +376,9 @@ def watch_trade(state, price):
     n = len(t["tp"])
 
     if stopped(t["sl"]):
-        if t["hits"] == 0:
-            head = f"❌ <b>{t['side']} XAUUSD STOP LOSS hit</b>"
-        elif t["hits"] == 1:
-            head = f"⚪ <b>{t['side']} XAUUSD closed at break-even</b>\nTP1 was taken earlier."
-        else:
-            head = f"✅ <b>{t['side']} XAUUSD closed at TP1 (trailing stop)</b>\nTP{t['hits']} was taken earlier."
+        head = f"❌ <b>{t['side']} XAUUSD STOP LOSS hit</b>"
+        if t["hits"]:
+            head += f"\nTP{t['hits']} was taken earlier."
         close_trade(state, head, tail)
         return
 
@@ -368,7 +391,6 @@ def watch_trade(state, price):
     if new_hits == n:
         close_trade(state, f"🎯🎯🎯 <b>{t['side']} XAUUSD TP{n} hit</b>\nAll targets reached, trade closed.", tail)
         return
-    t["sl"] = t["entry"] if new_hits == 1 else t["tp"][new_hits - 2]
     send_message(f"{'🎯' * new_hits} <b>{t['side']} XAUUSD TP{new_hits} hit</b>\n"
                  f"Next target TP{new_hits + 1} ${t['tp'][new_hits]:,.2f}.\n{tail}")
     save_state(state, f"TP{new_hits} hit")

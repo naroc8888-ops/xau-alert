@@ -332,7 +332,7 @@ def tp_line(st, k, total):
     """TPk counts as a win if the trade reached it, otherwise a loss (SL = loss on every TP)."""
     w = sum(st[f"tp{j}"] for j in range(k, 4))
     rate = f"{w / total * 100:.0f}%" if total else "-"
-    return f"TP{k}: {w} win / {total - w} lose  ({rate})\n"
+    return f"TP{k}: {w} / {total} signals  ({rate})\n"
 
 
 def stats_text(st):

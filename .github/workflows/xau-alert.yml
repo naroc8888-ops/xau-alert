@@ -11,7 +11,7 @@ permissions:
 jobs:
   alert:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 200
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -23,4 +23,4 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           INTERVAL_MINUTES: "2"     # how often to check the price
           PRICE_EVERY_MIN: "15"     # post the gold price every 15 minutes
-          RUN_MINUTES: "90"         # overlaps the next hourly start in case GitHub is late
+          RUN_MINUTES: "170"        # keeps running if GitHub starts the next hourly run late

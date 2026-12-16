@@ -242,6 +242,12 @@ def check_signal(state, spot):
     if state.get("trade"):
         print("Trade still open, skipping new signals", flush=True)
         return
+    block = int(os.environ.get("NEWS_BLOCK_MIN", "30"))
+    now_pp = datetime.now(PHNOM_PENH)
+    for e in state.get("_news_cache", {}).get("events", []):
+        if abs((e["when"] - now_pp).total_seconds()) <= block * 60:
+            print(f"News window ({e['title']} at {e['when']:%H:%M}): no new signals", flush=True)
+            return
     sig = find_signal(rows)
     if not sig:
         print(f"No signal on {tf} candle {last_time}", flush=True)

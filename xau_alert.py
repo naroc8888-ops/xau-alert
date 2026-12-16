@@ -163,9 +163,9 @@ def assess(rows, side, state):
     if dist > 0:
         score += min(15, round(dist * 5)); good.append("Price on the right side of EMA 50")
     if d * (e50[-1] - e50[-6]) > 0:
-        score += 10; good.append("15m trend slope agrees")
+        score += 10; good.append("Short-term trend slope agrees")
     else:
-        score -= 5; bad.append("15m trend slope is flat/against")
+        score -= 5; bad.append("Short-term trend slope is flat/against")
     rs = r if buy else 100 - r
     if 55 <= rs <= 70:
         score += 10; good.append(f"RSI {r:.0f} shows healthy momentum")
@@ -203,7 +203,7 @@ def assess(rows, side, state):
 
 
 def check_signal(state, spot):
-    tf = os.environ.get("SIGNAL_TIMEFRAME", "15m")
+    tf = os.environ.get("SIGNAL_TIMEFRAME", "5m")
     rows = get_candles(tf)
     last_time = rows[-1][0]
     if state.get("candle") is None:  # first check of this run: just remember, don't repeat old signals

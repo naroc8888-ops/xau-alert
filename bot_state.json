@@ -6,11 +6,16 @@
   "tp3": 0,
   "sl": 1,
   "pips_won": 16.7,
-  "pips_lost": 150.0
+  "pips_lost": 150.0,
+  "wins": 1,
+  "losses": 1
  },
  "news": {
   "daily": "2026-12-16",
-  "alerted": [],
+  "alerted": [
+   "2026-12-16T08:30:00-05:00|Core Retail Sales m/m",
+   "2026-12-16T08:30:00-05:00|Retail Sales m/m"
+  ],
   "results_feed": "ok",
   "seen": [
    "57c75bf38c56",

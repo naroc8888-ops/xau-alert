@@ -91,7 +91,12 @@ def get_candles(tf):
     for t, o, h, l, c in zip(d["timestamp"], q["open"], q["high"], q["low"], q["close"]):
         if None not in (o, h, l, c):
             rows.append((t, o, h, l, c))
-    return rows[:-1]  # drop the candle that is still forming
+    # Keep only candles that have fully closed. Yahoo also returns the candle that is
+    # still forming (and sometimes a live tick row); using those made the bot judge each
+    # candle seconds after it opened, so real crossovers at the close were missed.
+    step = {"m": 60, "h": 3600, "d": 86400}[tf[-1]] * int(tf[:-1])
+    now = time.time()
+    return [r for r in rows if r[0] + step <= now]
 
 
 def ema(values, n):

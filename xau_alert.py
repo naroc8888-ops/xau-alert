@@ -96,7 +96,8 @@ def get_candles(tf):
     # candle seconds after it opened, so real crossovers at the close were missed.
     step = {"m": 60, "h": 3600, "d": 86400}[tf[-1]] * int(tf[:-1])
     now = time.time()
-    return [r for r in rows if r[0] + step <= now]
+    # drop the live tick row (odd timestamp) and the candle that is still forming
+    return [r for r in rows if r[0] % step == 0 and r[0] + step <= now]
 
 
 def ema(values, n):

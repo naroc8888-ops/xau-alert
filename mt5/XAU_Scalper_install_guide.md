@@ -1,0 +1,89 @@
+# XAU Scalper M1: 1-minute gold scalping robot for Exness MT5
+
+This is a second robot, separate from the 15-minute XAU robot. It trades gold by itself on 1-minute candles inside MetaTrader 5. It sends no Telegram messages. You can see what it is doing in a small panel on the chart and in the **Experts** tab.
+
+> **Test it in the Strategy Tester and on a DEMO account first, for at least 1 to 2 weeks.** 1-minute scalping is very sensitive to spread and slippage. Automated trading can lose money. This is not financial advice.
+
+## How it trades
+
+**BUY** when, on the candle that just closed:
+- EMA 9 is above EMA 21, and EMA 21 is above EMA 50 (1-minute uptrend),
+- price is above EMA 50 on the 5-minute chart (the bigger trend agrees),
+- the candle dipped down to EMA 21 (a pullback), then closed green and back above EMA 9,
+- RSI(7) is between 50 and 75 (momentum up, not overbought).
+
+**SELL** is the mirror image.
+
+**Exit:**
+- Stop loss = 1.5 x ATR, never smaller than $1.50. If the market is so wild that the stop would be bigger than $5, it skips the trade.
+- **TP1** = the same distance as the stop. Half of the trade closes and the stop moves to the entry price (plus the spread).
+- **TP2** = 2 x the stop distance. The rest closes.
+- If TP1 is not reached within 30 minutes, the trade is closed at market.
+
+Example: ATR is $1.20, so the stop is $1.80. A BUY at $4,300.00 has stop $4,298.20, TP1 $4,301.80 and TP2 $4,303.60.
+
+**Safety rules:**
+- One trade at a time.
+- Only trades 14:00 to 03:00 Phnom Penh time (London and New York sessions), no new trades after Friday 02:00 Phnom Penh time (Friday 19:00 GMT).
+- Skips a trade if the spread is above $0.40 or above a quarter of the stop.
+- No new trades from 30 minutes before to 30 minutes after red USD news (uses MT5's own news calendar).
+- At most 15 trades a day. Stops for the day after losing 3% of the balance.
+- After 3 losses in a row it pauses for 60 minutes. After each trade it waits 3 candles.
+
+## Install
+
+1. Download `XAU_Scalper_M1_EA.mq5`.
+2. In MT5, click **File > Open Data Folder**, open **MQL5 > Experts**, and drag the file in.
+3. Press **F4** (or **Tools > MetaQuotes Language Editor**). In the Navigator on the left, open **Experts**, double-click **XAU_Scalper_M1_EA.mq5**, and click **Compile**. It should say **0 errors**. If it shows errors, send me a screenshot.
+4. In MT5, open a **XAUUSDm** chart and set it to **M1**.
+5. From **Navigator > Expert Advisors**, drag **XAU_Scalper_M1_EA** onto the chart. On the **Common** tab tick **Allow Algo Trading**. On the **Inputs** tab check the gold symbol (XAUUSD on Pro/Raw accounts). Click **OK**.
+6. Make sure the **Algo Trading** button at the top is green.
+
+**If you also run the 15-minute robot:** they use different magic numbers, so they manage their own trades separately. But they can both be in a trade at the same time, so your total risk adds up. Put each one on its own chart.
+
+## Backtest it first (Strategy Tester)
+
+The tester uses Exness's own price history and real spread, so this is the most honest test.
+
+1. In MT5, press **Ctrl+R** (or **View > Strategy Tester**).
+2. Choose **Expert**: XAU_Scalper_M1_EA. **Symbol**: XAUUSDm. **Timeframe**: M1.
+3. **Date**: Custom period, for example the last 3 months.
+4. **Modelling**: **Every tick based on real ticks**. This is important for a 1-minute scalper, because it uses Exness's real spread at every moment. Other modes give results that look better than reality.
+5. **Deposit**: your real account size. **Leverage**: your account's leverage.
+6. Click **Start**. When it ends, look at the **Backtest** tab: Net profit, Profit factor (above 1.2 is decent), Max drawdown, and Total trades.
+
+The news pause does not work in the tester, because MT5's news calendar is only available live. So the backtest includes trades during news that the live robot would skip.
+
+To try other settings, tick a setting in the **Inputs** tab of the tester and use **Optimization**. Be careful: settings tuned to look perfect on the past often fail later. Prefer settings that are good across many months, not the single best one.
+
+## Settings (Inputs tab)
+
+| Setting | Default | What it does |
+|---|---|---|
+| Gold symbol | XAUUSDm | Exness Standard name. Use XAUUSD on Pro/Raw. |
+| Size from % risk | false | false = fixed lots. true = size each trade so a full stop costs the % below. |
+| Fixed lot size | 0.02 | Half closes at TP1. With 0.01 the trade can't be split, so all of it rides to TP2 with the stop at entry after TP1. |
+| Risk per trade % | 0.5 | Used only if "Size from % risk" is true. |
+| ATR x | 1.5 | Stop loss = ATR x this. |
+| Smallest / largest stop | 1.5 / 5 | In $. Trades needing a bigger stop are skipped. |
+| TP1 / TP2 | 1.0 / 2.0 | Times the stop distance. |
+| Time stop | 30 | Minutes to reach TP1 before closing. 0 turns it off. |
+| Max spread | 0.40 | In $. |
+| Trading hours (GMT) | 7 to 20 | 14:00 to 03:00 Phnom Penh. Exness server time is GMT. |
+| News pause | true, 30 / 30 | Minutes before and after red USD news. |
+| Max trades a day | 15 | |
+| Daily loss limit | 3% | Stops for the rest of the day. |
+| Loss streak pause | 3 losses, 60 min | |
+| Magic number | 920931 | ID for this robot's trades. Different from the 15-minute robot. |
+
+Rough cost with 0.02 lots: $1 of gold price movement is about $2. A $1.80 stop loses about $3.60 plus spread. Check this in your own account, because contract size can differ.
+
+## Turning it off
+
+Click **Algo Trading** so it turns red (this stops all robots), or right-click the chart > **Expert List** > **Remove**.
+
+## Good to know
+
+- When it starts, it waits for the next 1-minute candle to close. It never jumps into an old signal.
+- MT5 must stay open and the computer awake. The stop loss and TP2 are saved at Exness, so they still work if the computer is off, but the TP1 half close, stop move and time stop only happen while MT5 is running. A VPS is a good idea for a scalper.
+- Run it on one computer only.

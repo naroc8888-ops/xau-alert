@@ -25,5 +25,4 @@ jobs:
           INTERVAL_MINUTES: "2"     # how often to check the price
           PRICE_EVERY_MIN: "15"     # post the gold price every 15 minutes
           SIGNAL_TIMEFRAME: "5m"    # signals confirm on closed 5-minute candles
-          SIGNALS: "0"              # signals now come from the MT5 robot (mt5/GoldSignalsEA.mq5)
           RUN_MINUTES: "170"        # keeps running if GitHub starts the next hourly run late

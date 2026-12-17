@@ -4,7 +4,28 @@ This is a second robot, separate from the 15-minute XAU robot. It trades gold by
 
 > **Test it in the Strategy Tester and on a DEMO account first, for at least 1 to 2 weeks.** 1-minute scalping is very sensitive to spread and slippage. Automated trading can lose money. This is not financial advice.
 
-## How it trades
+## Two modes
+
+Pick the mode in the **Inputs** tab under **Entry mode**.
+
+### Always in (default)
+
+- Whenever it has no open trade, it opens a new one right away. The only things that stop it are red USD news (30 minutes before to 30 minutes after), a spread wider than $0.40, the 3% daily loss limit, and the last hour before the weekend close.
+- **Take profit: 5 pips ($0.50). Stop loss: 20 pips ($2.00).** 1 pip = $0.10 on gold. You can set TP anywhere from 1 to 5 pips.
+- **Direction:** BUY if price is above EMA 21 on the 1-minute chart, SELL if below. You can change this to "follow the last candle", "BUY only" or "SELL only".
+- After a trade closes it waits 5 seconds, then enters again.
+- If Exness refuses a TP that close, the robot opens the trade with only the stop and closes it itself when the TP price is reached.
+
+**Read this before using real money: the spread does most of the work against you.**
+- A BUY opens at the ask price but closes at the bid price, so gold must rise by the TP **plus the spread** before you win. On Exness XAUUSDm the spread is often around 2 to 3 pips (check yours on the robot's chart panel). So a 1-pip TP needs gold to move about 3 to 4 pips your way, while the stop is about 17 to 18 pips away.
+- With TP 5 and SL 20, one loss wipes out 4 wins, so you need to win **more than 80%** of trades just to break even. With TP 1 and SL 20 you need **more than 95%**.
+- If the direction is no better than a coin flip, each trade loses about one spread on average. The robot trades many times a day, so those costs add up quickly. Run the Strategy Tester with "Every tick based on real ticks" first: it uses Exness's real spread and will show you whether this setting makes money.
+
+### Setup (the EMA pullback strategy)
+
+The original strategy, described below. It trades far less often.
+
+## How the Setup mode trades
 
 **BUY** when, on the candle that just closed:
 - EMA 9 is above EMA 21, and EMA 21 is above EMA 50 (1-minute uptrend),
@@ -63,6 +84,12 @@ To try other settings, tick a setting in the **Inputs** tab of the tester and us
 
 | Setting | Default | What it does |
 |---|---|---|
+| Entry mode | Always in | "Always in" or "Setup". |
+| Take profit (pips) | 5 | Always-in mode. 1 pip = $0.10. |
+| Stop loss (pips) | 20 | Always-in mode. |
+| Direction | Follow the trend | Always-in mode: trend (EMA 21), last candle, BUY only or SELL only. |
+| Trade all hours | true | Always-in mode. false = use the GMT hours setting. |
+| Cooldown seconds | 5 | Always-in mode: wait after each trade. |
 | Gold symbol | XAUUSDm | Exness Standard name. Use XAUUSD on Pro/Raw. |
 | Size from % risk | false | false = fixed lots. true = size each trade so a full stop costs the % below. |
 | Fixed lot size | 0.02 | Half closes at TP1. With 0.01 the trade can't be split, so all of it rides to TP2 with the stop at entry after TP1. |
@@ -83,7 +110,7 @@ To try other settings, tick a setting in the **Inputs** tab of the tester and us
 | Loss streak pause | 3 losses, 60 min | |
 | Magic number | 920931 | ID for this robot's trades. Different from the 15-minute robot. |
 
-Rough cost with 0.02 lots: $1 of gold price movement is about $2. A $1.80 stop loses about $3.60 plus spread. Check this in your own account, because contract size can differ.
+Rough cost with 0.02 lots: $1 of gold price movement is about $2. In Always-in mode a 20-pip ($2) stop loses about $4, and a 5-pip TP wins about $1. Check this in your own account, because contract size can differ.
 
 ## Turning it off
 

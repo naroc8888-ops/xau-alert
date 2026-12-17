@@ -2,6 +2,12 @@
 //| XAU_Scalper_M1_EA.mq5                                            |
 //| 1-minute gold scalper for MT5 (made for Exness XAUUSDm).         |
 //|                                                                  |
+//| Two modes (Inputs > Entry mode):                                 |
+//|  ALWAYS IN (default): opens a new trade whenever it is flat,     |
+//|   except around red USD news. Fixed TP 5 pips, SL 20 pips        |
+//|   (1 pip = $0.10). Direction follows EMA 21 on 1-minute candles. |
+//|  SETUP: the EMA pullback strategy below.                         |
+//|                                                                  |
 //| Entry (checked on every closed 1-minute candle):                 |
 //|   BUY  - EMA 9 > EMA 21 > EMA 50 on M1 (uptrend)                 |
 //|        - price above EMA 200 on M1 (longer trend agrees)         |
@@ -25,9 +31,33 @@
 //| Automated trading can lose money. Not financial advice.          |
 //+------------------------------------------------------------------+
 #property copyright "xau-alert"
-#property version   "1.20"
+#property version   "2.00"
 
 #include <Trade/Trade.mqh>
+
+enum EntryMode
+  {
+   ENTRY_ALWAYS = 0,  // Always in: open a new trade whenever flat (except news)
+   ENTRY_SETUP  = 1   // Setup: only trade the EMA pullback setup
+  };
+enum DirMode
+  {
+   DIR_TREND  = 0,    // Follow the trend: BUY above EMA 21, SELL below (1-minute)
+   DIR_CANDLE = 1,    // Follow the last closed 1-minute candle (green = BUY, red = SELL)
+   DIR_BUY    = 2,    // BUY only
+   DIR_SELL   = 3     // SELL only
+  };
+
+input group "Mode"
+input EntryMode InpEntryMode     = ENTRY_ALWAYS; // Entry mode
+
+input group "Always-in mode (fixed TP / SL in pips)"
+input double   InpPipUSD         = 0.10;       // 1 pip in $ (gold: $0.10)
+input double   InpTPPips         = 5.0;        // Take profit in pips (1 to 5 asked for; 5 pips = $0.50)
+input double   InpSLPips         = 20.0;       // Stop loss in pips (20 pips = $2.00)
+input DirMode  InpDirection      = DIR_TREND;  // Which way to enter
+input bool     InpAllHours       = true;       // Trade all hours (false = use the GMT hours below)
+input int      InpCooldownSec    = 5;          // Seconds to wait after a trade closes before the next one
 
 input group "Market"
 input string   InpSymbol         = "XAUUSDm";  // Gold symbol (Exness Standard = XAUUSDm, empty = chart symbol)
@@ -80,6 +110,7 @@ input int      InpSlippagePts    = 30;         // Max slippage in points
 input long     InpMagic          = 920931;     // Magic number (ID for this robot's trades)
 
 //--- Globals
+bool     g_always = true;
 CTrade   trade;
 string   g_sym;
 int      g_digits = 2;
@@ -219,6 +250,12 @@ int OnInit()
       Alert("XAU Scalper: TP2 must be above TP1, and the stop limits must be above 0.");
       return INIT_PARAMETERS_INCORRECT;
      }
+   g_always = (InpEntryMode == ENTRY_ALWAYS);
+   if(g_always && (InpTPPips <= 0 || InpSLPips <= 0 || InpPipUSD <= 0))
+     {
+      Alert("XAU Scalper: TP, SL and pip size must be above 0.");
+      return INIT_PARAMETERS_INCORRECT;
+     }
    g_digits = (int)SymbolInfoInteger(g_sym, SYMBOL_DIGITS);
    g_point  = SymbolInfoDouble(g_sym, SYMBOL_POINT);
 
@@ -265,6 +302,15 @@ void OnTimer() { Run(); }
 
 void Run()
   {
+   if(g_always)
+     {
+      if(FindPosition() != 0)
+         ManageAlways();
+      else
+         TryAlwaysEntry();
+      ShowPanel();
+      return;
+     }
    if(FindPosition() != 0)
       ManageTrade();
    CheckSignal();
@@ -297,17 +343,19 @@ bool FiltersOK()
    TimeToStruct(gmt, g);
    bool inHours = InpStartHourGMT <= InpEndHourGMT ? (g.hour >= InpStartHourGMT && g.hour < InpEndHourGMT)
                                                    : (g.hour >= InpStartHourGMT || g.hour < InpEndHourGMT);
-   if(!inHours || (g.day_of_week == 5 && g.hour >= 19))
+   if(g_always && InpAllHours)
+      inHours = true;
+   if(!inHours || (g.day_of_week == 5 && g.hour >= (g_always ? 20 : 19)))  // no new trades in the last hour(s) before the weekend
      {
       g_status = "Outside trading hours";
       return false;
      }
-   if(TimeCurrent() < g_pauseUntil)
+   if(!g_always && TimeCurrent() < g_pauseUntil)
      {
       g_status = "Paused after " + IntegerToString(InpMaxLossStreak) + " losses until " + TimeToString(g_pauseUntil, TIME_MINUTES);
       return false;
      }
-   if(g_lastClose > 0 && TimeCurrent() - g_lastClose < InpCooldownBars * 60)
+   if(g_lastClose > 0 && TimeCurrent() - g_lastClose < (g_always ? InpCooldownSec : InpCooldownBars * 60))
      {
       g_status = "Cooldown after last trade";
       return false;
@@ -315,7 +363,7 @@ bool FiltersOK()
    int trades, wins;
    double pl;
    TodayStats(trades, wins, pl);
-   if(trades >= InpMaxTradesDay)
+   if(!g_always && trades >= InpMaxTradesDay)
      {
       g_status = "Max trades for today reached";
       return false;
@@ -561,6 +609,110 @@ void ManageTrade()
                Print("Stop move failed: ", trade.ResultRetcodeDescription());
         }
      }
+  }
+
+//+------------------------------------------------------------------+
+//| Always-in mode: open a trade whenever flat and filters allow     |
+//+------------------------------------------------------------------+
+int PickDirection()
+  {
+   if(InpDirection == DIR_BUY)
+      return 1;
+   if(InpDirection == DIR_SELL)
+      return -1;
+   if(InpDirection == DIR_CANDLE)
+     {
+      double o1 = iOpen(g_sym, PERIOD_M1, 1), c1 = iClose(g_sym, PERIOD_M1, 1);
+      if(o1 <= 0 || c1 == o1)
+         return 0;
+      return c1 > o1 ? 1 : -1;
+     }
+   double m[];
+   ArraySetAsSeries(m, true);
+   if(CopyBuffer(g_hMid, 0, 0, 1, m) != 1)
+      return 0;
+   double bid = SymbolInfoDouble(g_sym, SYMBOL_BID);
+   if(bid <= 0 || bid == m[0])
+      return 0;
+   return bid > m[0] ? 1 : -1;
+  }
+
+void TryAlwaysEntry()
+  {
+   if(!FiltersOK())
+      return;
+   int dir = PickDirection();
+   if(dir == 0)
+     {
+      g_status = "Waiting for price data";
+      return;
+     }
+   string side = dir > 0 ? "BUY" : "SELL";
+   double tpUSD = InpTPPips * InpPipUSD;
+   double slUSD = InpSLPips * InpPipUSD;
+   double ask = SymbolInfoDouble(g_sym, SYMBOL_ASK);
+   double bid = SymbolInfoDouble(g_sym, SYMBOL_BID);
+   double spread = ask - bid;
+   if(spread > InpMaxSpreadUSD)
+     {
+      g_status = "Waiting: spread $" + DoubleToString(spread, 2) + " too wide";
+      return;
+     }
+   double lots = LotsFor(slUSD);
+   if(lots <= 0)
+     {
+      g_status = "Lot size too small for the risk setting";
+      return;
+     }
+   double px = dir > 0 ? ask : bid;
+   double sl = Norm(px - dir * slUSD);
+   double tp = Norm(px + dir * tpUSD);
+   bool ok = dir > 0 ? trade.Buy(lots, g_sym, 0, sl, tp, "XAU Scalper")
+                     : trade.Sell(lots, g_sym, 0, sl, tp, "XAU Scalper");
+   if(!ok && trade.ResultRetcode() == TRADE_RETCODE_INVALID_STOPS)
+     {
+      // TP too close for the broker: open with the stop only, the robot closes at the TP itself
+      ok = dir > 0 ? trade.Buy(lots, g_sym, 0, sl, 0, "XAU Scalper")
+                   : trade.Sell(lots, g_sym, 0, sl, 0, "XAU Scalper");
+     }
+   uint rc = trade.ResultRetcode();
+   if(!ok || (rc != TRADE_RETCODE_DONE && rc != TRADE_RETCODE_PLACED && rc != TRADE_RETCODE_DONE_PARTIAL))
+     {
+      g_status = side + " order failed: " + trade.ResultRetcodeDescription();
+      Print(g_status);
+      g_lastClose = TimeCurrent();  // wait the cooldown before trying again
+      return;
+     }
+   ulong ticket = FindPosition();
+   if(ticket == 0)
+      return;
+   double entry = PositionGetDouble(POSITION_PRICE_OPEN);
+   sl = Norm(entry - dir * slUSD);
+   double curTP = PositionGetDouble(POSITION_TP);
+   tp = curTP > 0 ? Norm(entry + dir * tpUSD) : 0;
+   if(MathAbs(PositionGetDouble(POSITION_SL) - sl) > g_point / 2 || MathAbs(curTP - tp) > g_point / 2)
+      trade.PositionModify(ticket, sl, tp);
+   g_status = "In a " + side + " trade";
+   Print(side, " ", DoubleToString(lots, 2), " lots at ", DoubleToString(entry, g_digits),
+         "  SL ", DoubleToString(sl, g_digits), "  TP ", DoubleToString(entry + dir * tpUSD, g_digits));
+  }
+
+void ManageAlways()
+  {
+   ulong ticket = FindPosition();
+   if(ticket == 0)
+      return;
+   bool   buy   = PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY;
+   int    dir   = buy ? 1 : -1;
+   double entry = PositionGetDouble(POSITION_PRICE_OPEN);
+   double price = buy ? SymbolInfoDouble(g_sym, SYMBOL_BID) : SymbolInfoDouble(g_sym, SYMBOL_ASK);
+   g_status = "In a " + string(buy ? "BUY" : "SELL") + " trade";
+   if(price <= 0)
+      return;
+   // backup: close at the TP ourselves (needed when the broker refused a TP this close)
+   if((price - (entry + dir * InpTPPips * InpPipUSD)) * dir >= 0)
+      if(!trade.PositionClose(ticket))
+         Print("TP close failed: ", trade.ResultRetcodeDescription());
   }
 
 //+------------------------------------------------------------------+

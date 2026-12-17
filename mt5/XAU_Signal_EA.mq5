@@ -12,7 +12,7 @@
 //| Test on a DEMO account first. Not financial advice.              |
 //+------------------------------------------------------------------+
 #property copyright "xau-alert"
-#property version   "1.00"
+#property version   "1.10"
 
 #include <Trade/Trade.mqh>
 
@@ -37,6 +37,11 @@ input int             InpSlowEMA       = 21;          // Slow EMA
 input int             InpTrendEMA      = 50;          // Trend EMA
 input int             InpRSIPeriod     = 14;          // RSI period
 input double          InpRSILevel      = 50.0;        // RSI level
+
+input group "News pause"
+input bool            InpNewsPause     = true;        // No new trades around red (high-impact) USD news
+input int             InpNewsBeforeMin = 30;          // Minutes before the news
+input int             InpNewsAfterMin  = 30;          // Minutes after the news
 
 input group "Telegram alerts (optional)"
 input bool            InpTelegram      = false;       // Send Telegram alerts
@@ -144,6 +149,37 @@ void SendTelegram(string text)
      }
    if(code != 200)
       Print("Telegram error ", code, ": ", CharArrayToString(result, 0, WHOLE_ARRAY, CP_UTF8));
+  }
+
+//+------------------------------------------------------------------+
+//| Red USD news check (uses MT5's built-in economic calendar)       |
+//| Returns true if a high-impact USD event is within the window.    |
+//+------------------------------------------------------------------+
+bool NewsBlocked(string &eventName, datetime &eventTime)
+  {
+   if(!InpNewsPause || MQLInfoInteger(MQL_TESTER))
+      return false;
+   datetime now = TimeTradeServer();
+   MqlCalendarValue vals[];
+   ResetLastError();
+   int n = CalendarValueHistory(vals, now - InpNewsAfterMin * 60, now + InpNewsBeforeMin * 60, NULL, "USD");
+   if(n < 0)
+     {
+      Print("News calendar not available (error ", GetLastError(), "), trading without news pause");
+      return false;
+     }
+   for(int i = 0; i < n; i++)
+     {
+      MqlCalendarEvent ev;
+      if(!CalendarEventById(vals[i].event_id, ev))
+         continue;
+      if(ev.importance != CALENDAR_IMPORTANCE_HIGH)
+         continue;
+      eventName = ev.name;
+      eventTime = vals[i].time;
+      return true;
+     }
+   return false;
   }
 
 //+------------------------------------------------------------------+
@@ -296,6 +332,16 @@ void CheckSignal()
 void OpenTrade(int dir, double rsi)
   {
    string side = dir > 0 ? "BUY" : "SELL";
+   string newsName;
+   datetime newsTime;
+   if(NewsBlocked(newsName, newsTime))
+     {
+      SendTelegram(side + " signal on " + g_sym + " skipped: red USD news \"" + newsName + "\" at " +
+                   TimeToString(newsTime + (TimeGMT() - TimeTradeServer()) + 7 * 3600, TIME_MINUTES) +
+                   " Phnom Penh time. No new trades " + IntegerToString(InpNewsBeforeMin) + " min before to " +
+                   IntegerToString(InpNewsAfterMin) + " min after.");
+      return;
+     }
    double ask = SymbolInfoDouble(g_sym, SYMBOL_ASK);
    double bid = SymbolInfoDouble(g_sym, SYMBOL_BID);
    if(ask - bid > InpMaxSpreadUSD)

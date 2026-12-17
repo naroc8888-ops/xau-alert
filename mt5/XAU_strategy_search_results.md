@@ -1,4 +1,41 @@
-# Gold strategy search on Exness XAUUSDm data (7 Sep to 17 Dec 2026)
+# Gold strategy search on Exness XAUUSDm data (2026)
+
+## Update: full year, 1 Jan to 17 Dec 2026 (341,102 one-minute candles)
+
+**The US session idea below failed.** On Jan to Aug, data it had never seen, it made 175 trades with 80% wins but lost $289 per 0.01 lot. Only 2 of 8 months were positive. Its good result on Sep to Dec was luck.
+
+**I re-ran the full search on the whole year.** That is the same 1,344 combinations, now tuned on Jan to Jun and checked on Jul to Dec.
+- 18 passed (1.3%), compared with 0.2% for random BUY/SELL picks, so this time there is more than luck.
+- All 18 were on 15-minute candles. None were on 1-minute or 5-minute candles.
+- All of them trade against a sharp move (fade, mean reversion) or break out of the Asian session range.
+
+**Best candidate: Big candle fade on 15-minute candles, 07:00 to 20:00 GMT**
+
+- **Rule:** after a 15-minute candle whose body is bigger than 2 × ATR(14), trade the opposite way. Stop = 3 × ATR, target = 0.5 × ATR, close at market after 5 hours.
+- **Full year, per 0.01 lot:** 205 trades, 88.8% wins, +$273, profit factor 1.34.
+  - Every quarter was positive: Q1 +$57, Q2 +$113, Q3 +$48, Q4 +$56.
+  - 8 of 12 months were positive.
+  - The worst drop from a peak was $127.
+- **Average stop $35.69, average target $5.95.** One loss costs about 6 wins.
+- **It works with nearby settings too:**
+  - Candle size 2.5 × ATR: PF 1.75.
+  - Stop 2.5 × ATR: PF 1.37.
+  - Stop 4 × ATR: PF 1.30.
+  - Target 0.75 × ATR: PF 1.27.
+- **Where it doesn't hold:**
+  - Trading all hours turns it into a small loss.
+  - On 10-minute and 30-minute candles it is weaker and less steady.
+- **Caveats:**
+  - This rule was picked out of 1,344 tries, so expect live results to be somewhat worse.
+  - The news pause is not in the backtest.
+  - Profit per trade is only about $1.30, so a wider spread or slippage on Exness would eat into it.
+  - Demo first.
+
+Second best: Bollinger band (20, 2) fade in the direction of EMA 200 on 15-minute candles, stop and target 1.5 × ATR. It made 189 trades with 56% wins, +$550 and PF 1.43, but Q4 was negative and the win rate is lower.
+
+---
+
+## Earlier search: 7 Sep to 17 Dec 2026 only
 
 Same data as before: 100,028 one-minute candles with Exness's spread on every trade. All amounts are per 0.01 lot (1 oz), so $1 of gold movement = $1.
 

@@ -1,14 +1,23 @@
-# XAU Scalper M1: 1-minute gold scalping robot for Exness MT5
+# XAU Scalper: gold robot for Exness MT5 (big candle fade, plus two 1-minute modes)
 
 This is a second robot, separate from the 15-minute XAU robot. It trades gold by itself on 1-minute candles inside MetaTrader 5. It sends no Telegram messages, and every rule uses only 1-minute candles. You can see what it is doing in a small panel on the chart and in the **Experts** tab.
 
 > **Test it in the Strategy Tester and on a DEMO account first, for at least 1 to 2 weeks.** 1-minute scalping is very sensitive to spread and slippage. Automated trading can lose money. This is not financial advice.
 
-## Two modes
+## Three modes
 
-Pick the mode in the **Inputs** tab under **Entry mode**.
+Pick the mode in the **Inputs** tab under **Entry mode**. The default is **Big candle fade**, because it was the only one that made money on your full 2026 Exness data (see `XAU_strategy_search_results.md`). The other two modes lost money in that test and are kept only for comparison.
 
-### Always in (default)
+### Big candle fade (default, 15-minute candles)
+
+- After a 15-minute candle closes with a body larger than 2 × ATR(14), it trades the **opposite** way. After a big green candle it sells, and after a big red one it buys. It is betting on a small pullback after a sharp move.
+- **Stop loss: 3 × ATR. Take profit: 0.5 × ATR.** In 2026 that averaged about a $36 stop and a $6 target. It wins often, but one loss costs about 6 wins.
+- Only trades 14:00 to 03:00 Phnom Penh time (07:00 to 20:00 GMT). Closes at market after 5 hours if neither level is hit.
+- One trade at a time, about 4 trades a week. Pauses around red USD news.
+- 2026 backtest per 0.01 lot: 205 trades, 89% wins, +$273, worst drop $127, 8 of 12 months positive.
+- **Lot size:** with 0.01 lots one loss is about $36, and with 0.02 lots about $72. Start on demo with 0.01, or set "Size from % risk" to true.
+
+### Always in
 
 - Whenever it has no open trade, it opens a new one right away. The only things that stop it are red USD news (30 minutes before to 30 minutes after), a spread wider than $0.40, the 3% daily loss limit, and the last hour before the weekend close.
 - **Take profit: 5 pips ($0.50). Stop loss: 20 pips ($2.00).** 1 pip = $0.10 on gold. You can set TP anywhere from 1 to 5 pips.
@@ -59,7 +68,7 @@ Example: ATR is $1.20, so the stop is $1.80. A BUY at $4,300.00 has stop $4,298.
 1. Download `XAU_Scalper_M1_EA.mq5`.
 2. In MT5, click **File > Open Data Folder**, open **MQL5 > Experts**, and drag the file in.
 3. Press **F4** (or **Tools > MetaQuotes Language Editor**). In the Navigator on the left, open **Experts**, double-click **XAU_Scalper_M1_EA.mq5**, and click **Compile**. It should say **0 errors**. If it shows errors, send me a screenshot.
-4. In MT5, open a **XAUUSDm** chart and set it to **M1**.
+4. In MT5, open a **XAUUSDm** chart. Any timeframe works, because the robot reads the 15-minute and 1-minute candles itself.
 5. From **Navigator > Expert Advisors**, drag **XAU_Scalper_M1_EA** onto the chart. On the **Common** tab tick **Allow Algo Trading**. On the **Inputs** tab check the gold symbol (XAUUSD on Pro/Raw accounts). Click **OK**.
 6. Make sure the **Algo Trading** button at the top is green.
 
@@ -84,7 +93,12 @@ To try other settings, tick a setting in the **Inputs** tab of the tester and us
 
 | Setting | Default | What it does |
 |---|---|---|
-| Entry mode | Always in | "Always in" or "Setup". |
+| Entry mode | Big candle fade | "Big candle fade", "Always in" or "Setup". |
+| Fade: candle size | 2.0 | Body must be bigger than ATR x this. |
+| Fade: stop / target | 3.0 / 0.5 | x ATR(14) of the 15-minute chart. |
+| Fade: time stop | 300 | Minutes. 0 = off. |
+| Fade: hours (GMT) | 7 to 20 | 14:00 to 03:00 Phnom Penh. |
+| Fade: max spread | 0.60 | In $. |
 | Take profit (pips) | 5 | Always-in mode. 1 pip = $0.10. |
 | Stop loss (pips) | 20 | Always-in mode. |
 | Direction | Follow the trend | Always-in mode: trend (EMA 21), last candle, BUY only or SELL only. |

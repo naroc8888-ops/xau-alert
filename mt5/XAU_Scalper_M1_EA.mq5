@@ -7,6 +7,9 @@
 //|   except around red USD news. Fixed TP 5 pips, SL 20 pips        |
 //|   (1 pip = $0.10). Direction follows EMA 21 on 1-minute candles. |
 //|  SETUP: the EMA pullback strategy below.                         |
+//|  BIG CANDLE FADE: after a 15-minute candle whose body is over    |
+//|   2 x ATR, trade the opposite way. SL 3 x ATR, TP 0.5 x ATR,     |
+//|   07-20 GMT only. Best result in the 2026 Exness backtest.       |
 //|                                                                  |
 //| Entry (checked on every closed 1-minute candle):                 |
 //|   BUY  - EMA 9 > EMA 21 > EMA 50 on M1 (uptrend)                 |
@@ -31,14 +34,15 @@
 //| Automated trading can lose money. Not financial advice.          |
 //+------------------------------------------------------------------+
 #property copyright "xau-alert"
-#property version   "2.00"
+#property version   "3.00"
 
 #include <Trade/Trade.mqh>
 
 enum EntryMode
   {
    ENTRY_ALWAYS = 0,  // Always in: open a new trade whenever flat (except news)
-   ENTRY_SETUP  = 1   // Setup: only trade the EMA pullback setup
+   ENTRY_SETUP  = 1,  // Setup: only trade the EMA pullback setup
+   ENTRY_FADE   = 2   // Big candle fade (15-minute): best in the 2026 backtest
   };
 enum DirMode
   {
@@ -49,7 +53,7 @@ enum DirMode
   };
 
 input group "Mode"
-input EntryMode InpEntryMode     = ENTRY_ALWAYS; // Entry mode
+input EntryMode InpEntryMode     = ENTRY_FADE;   // Entry mode
 
 input group "Always-in mode (fixed TP / SL in pips)"
 input double   InpPipUSD         = 0.10;       // 1 pip in $ (gold: $0.10)
@@ -58,6 +62,16 @@ input double   InpSLPips         = 20.0;       // Stop loss in pips (20 pips = $
 input DirMode  InpDirection      = DIR_TREND;  // Which way to enter
 input bool     InpAllHours       = true;       // Trade all hours (false = use the GMT hours below)
 input int      InpCooldownSec    = 5;          // Seconds to wait after a trade closes before the next one
+
+input group "Big candle fade mode (15-minute)"
+input ENUM_TIMEFRAMES InpFadeTF  = PERIOD_M15; // Candle timeframe
+input double   InpFadeBodyATR    = 2.0;        // Big candle = body larger than ATR(14) x this
+input double   InpFadeSLATR      = 3.0;        // Stop loss = ATR(14) x this
+input double   InpFadeTPATR      = 0.5;        // Take profit = ATR(14) x this
+input int      InpFadeMaxMinutes = 300;        // Close at market after this many minutes (0 = off)
+input int      InpFadeStartGMT   = 7;          // Start (GMT hour, 7 = 14:00 Phnom Penh)
+input int      InpFadeEndGMT     = 20;         // End (GMT hour, 20 = 03:00 Phnom Penh)
+input double   InpFadeMaxSpread  = 0.60;       // Skip if the spread is wider than this ($)
 
 input group "Market"
 input string   InpSymbol         = "XAUUSDm";  // Gold symbol (Exness Standard = XAUUSDm, empty = chart symbol)
@@ -111,6 +125,9 @@ input long     InpMagic          = 920931;     // Magic number (ID for this robo
 
 //--- Globals
 bool     g_always = true;
+bool     g_fade = false;
+int      g_hAtrF = INVALID_HANDLE;
+datetime g_lastFadeBar = 0;
 CTrade   trade;
 string   g_sym;
 int      g_digits = 2;
@@ -251,6 +268,12 @@ int OnInit()
       return INIT_PARAMETERS_INCORRECT;
      }
    g_always = (InpEntryMode == ENTRY_ALWAYS);
+   g_fade   = (InpEntryMode == ENTRY_FADE);
+   if(g_fade && (InpFadeBodyATR <= 0 || InpFadeSLATR <= 0 || InpFadeTPATR <= 0))
+     {
+      Alert("XAU Scalper: big candle fade settings must be above 0.");
+      return INIT_PARAMETERS_INCORRECT;
+     }
    if(g_always && (InpTPPips <= 0 || InpSLPips <= 0 || InpPipUSD <= 0))
      {
       Alert("XAU Scalper: TP, SL and pip size must be above 0.");
@@ -265,9 +288,10 @@ int OnInit()
    g_hHTF  = iMA(g_sym, InpHTF, InpHTFEMA, 0, MODE_EMA, PRICE_CLOSE);
    g_hRsi  = iRSI(g_sym, PERIOD_M1, InpRSIPeriod, PRICE_CLOSE);
    g_hAtr  = iATR(g_sym, PERIOD_M1, InpATRPeriod);
+   g_hAtrF = iATR(g_sym, InpFadeTF, 14);
    g_hAdx  = iADX(g_sym, PERIOD_M1, InpADXPeriod);
    if(g_hFast == INVALID_HANDLE || g_hMid == INVALID_HANDLE || g_hSlow == INVALID_HANDLE ||
-      g_hHTF == INVALID_HANDLE || g_hRsi == INVALID_HANDLE || g_hAtr == INVALID_HANDLE || g_hAdx == INVALID_HANDLE)
+      g_hHTF == INVALID_HANDLE || g_hRsi == INVALID_HANDLE || g_hAtr == INVALID_HANDLE || g_hAdx == INVALID_HANDLE || g_hAtrF == INVALID_HANDLE)
      {
       Alert("XAU Scalper: could not create indicators.");
       return INIT_FAILED;
@@ -294,6 +318,7 @@ void OnDeinit(const int reason)
    IndicatorRelease(g_hRsi);
    IndicatorRelease(g_hAtr);
    IndicatorRelease(g_hAdx);
+   IndicatorRelease(g_hAtrF);
    Comment("");
   }
 
@@ -302,6 +327,15 @@ void OnTimer() { Run(); }
 
 void Run()
   {
+   if(g_fade)
+     {
+      if(FindPosition() != 0)
+         ManageFade();
+      else
+         CheckFade();
+      ShowPanel();
+      return;
+     }
    if(g_always)
      {
       if(FindPosition() != 0)
@@ -345,17 +379,20 @@ bool FiltersOK()
                                                    : (g.hour >= InpStartHourGMT || g.hour < InpEndHourGMT);
    if(g_always && InpAllHours)
       inHours = true;
-   if(!inHours || (g.day_of_week == 5 && g.hour >= (g_always ? 20 : 19)))  // no new trades in the last hour(s) before the weekend
+   if(g_fade)
+      inHours = InpFadeStartGMT <= InpFadeEndGMT ? (g.hour >= InpFadeStartGMT && g.hour < InpFadeEndGMT)
+                                                 : (g.hour >= InpFadeStartGMT || g.hour < InpFadeEndGMT);
+   if(!inHours || (g.day_of_week == 5 && g.hour >= (g_always || g_fade ? 20 : 19)))  // no new trades in the last hour(s) before the weekend
      {
       g_status = "Outside trading hours";
       return false;
      }
-   if(!g_always && TimeCurrent() < g_pauseUntil)
+   if(!g_always && !g_fade && TimeCurrent() < g_pauseUntil)
      {
       g_status = "Paused after " + IntegerToString(InpMaxLossStreak) + " losses until " + TimeToString(g_pauseUntil, TIME_MINUTES);
       return false;
      }
-   if(g_lastClose > 0 && TimeCurrent() - g_lastClose < (g_always ? InpCooldownSec : InpCooldownBars * 60))
+   if(g_lastClose > 0 && TimeCurrent() - g_lastClose < (g_always ? InpCooldownSec : (g_fade ? 0 : InpCooldownBars * 60)))
      {
       g_status = "Cooldown after last trade";
       return false;
@@ -363,7 +400,7 @@ bool FiltersOK()
    int trades, wins;
    double pl;
    TodayStats(trades, wins, pl);
-   if(!g_always && trades >= InpMaxTradesDay)
+   if(!g_always && !g_fade && trades >= InpMaxTradesDay)
      {
       g_status = "Max trades for today reached";
       return false;
@@ -608,6 +645,98 @@ void ManageTrade()
             if(!trade.PositionModify(ticket, want, curTP))
                Print("Stop move failed: ", trade.ResultRetcodeDescription());
         }
+     }
+  }
+
+//+------------------------------------------------------------------+
+//| Big candle fade mode                                             |
+//+------------------------------------------------------------------+
+void CheckFade()
+  {
+   datetime t0 = iTime(g_sym, InpFadeTF, 0);
+   if(t0 == 0)
+      return;
+   if(g_lastFadeBar == 0)
+     {
+      g_lastFadeBar = t0;  // never trade a candle that closed before the robot started
+      g_status = "Waiting for the next candle";
+      return;
+     }
+   if(t0 == g_lastFadeBar)
+      return;
+   datetime prev = g_lastFadeBar;
+   g_lastFadeBar = t0;
+   if(!FiltersOK())
+      return;
+   double a[];
+   ArraySetAsSeries(a, true);
+   // a[0] = ATR of the candle that just closed, a[1] = ATR one candle before it
+   if(CopyBuffer(g_hAtrF, 0, 1, 2, a) != 2)
+     {
+      g_lastFadeBar = prev;  // data not ready, try again next tick
+      return;
+     }
+   double o1 = iOpen(g_sym, InpFadeTF, 1), c1 = iClose(g_sym, InpFadeTF, 1);
+   double body = c1 - o1;
+   if(MathAbs(body) <= InpFadeBodyATR * a[1])
+     {
+      g_status = "Waiting for a big candle";
+      return;
+     }
+   int dir = body > 0 ? -1 : 1;  // fade: SELL after a big green candle, BUY after a big red one
+   string side = dir > 0 ? "BUY" : "SELL";
+   double ask = SymbolInfoDouble(g_sym, SYMBOL_ASK);
+   double bid = SymbolInfoDouble(g_sym, SYMBOL_BID);
+   if(ask - bid > InpFadeMaxSpread)
+     {
+      g_status = side + " skipped: spread $" + DoubleToString(ask - bid, 2) + " too wide";
+      Print(g_status);
+      return;
+     }
+   double slUSD = InpFadeSLATR * a[0];
+   double tpUSD = InpFadeTPATR * a[0];
+   double lots = LotsFor(slUSD);
+   if(lots <= 0)
+     {
+      g_status = side + " skipped: lot size too small for the risk setting";
+      Print(g_status);
+      return;
+     }
+   double px = dir > 0 ? ask : bid;
+   bool ok = dir > 0 ? trade.Buy(lots, g_sym, 0, Norm(px - dir * slUSD), Norm(px + dir * tpUSD), "XAU Fade")
+                     : trade.Sell(lots, g_sym, 0, Norm(px - dir * slUSD), Norm(px + dir * tpUSD), "XAU Fade");
+   uint rc = trade.ResultRetcode();
+   if(!ok || (rc != TRADE_RETCODE_DONE && rc != TRADE_RETCODE_PLACED && rc != TRADE_RETCODE_DONE_PARTIAL))
+     {
+      g_status = side + " order failed: " + trade.ResultRetcodeDescription();
+      Print(g_status);
+      return;
+     }
+   ulong ticket = FindPosition();
+   if(ticket == 0)
+      return;
+   double entry = PositionGetDouble(POSITION_PRICE_OPEN);
+   double sl = Norm(entry - dir * slUSD), tp = Norm(entry + dir * tpUSD);
+   if(MathAbs(PositionGetDouble(POSITION_SL) - sl) > g_point / 2 || MathAbs(PositionGetDouble(POSITION_TP) - tp) > g_point / 2)
+      trade.PositionModify(ticket, sl, tp);
+   g_status = "In a " + side + " trade (fade)";
+   Print("Fade ", side, " ", DoubleToString(lots, 2), " lots at ", DoubleToString(entry, g_digits),
+         "  SL ", DoubleToString(sl, g_digits), "  TP ", DoubleToString(tp, g_digits),
+         "  (candle body $", DoubleToString(MathAbs(body), 2), ", ATR $", DoubleToString(a[1], 2), ")");
+  }
+
+void ManageFade()
+  {
+   ulong ticket = FindPosition();
+   if(ticket == 0)
+      return;
+   bool buy = PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY;
+   g_status = "In a " + string(buy ? "BUY" : "SELL") + " trade (fade)";
+   datetime opened = (datetime)PositionGetInteger(POSITION_TIME);
+   if(InpFadeMaxMinutes > 0 && TimeCurrent() - opened >= InpFadeMaxMinutes * 60)
+     {
+      if(trade.PositionClose(ticket))
+         Print("Time stop: closed after ", InpFadeMaxMinutes, " minutes");
      }
   }
 

@@ -4,7 +4,7 @@
 //|                                                                  |
 //| Entry (checked on every closed 1-minute candle):                 |
 //|   BUY  - EMA 9 > EMA 21 > EMA 50 on M1 (uptrend)                 |
-//|        - price above EMA 50 on M5 (bigger trend agrees)          |
+//|        - price above EMA 200 on M1 (longer trend agrees)         |
 //|        - the last candle dipped to EMA 21 (pullback) and closed  |
 //|          green, back above EMA 9                                 |
 //|        - RSI(7) between 50 and 75                                |
@@ -24,7 +24,7 @@
 //| Automated trading can lose money. Not financial advice.          |
 //+------------------------------------------------------------------+
 #property copyright "xau-alert"
-#property version   "1.00"
+#property version   "1.10"
 
 #include <Trade/Trade.mqh>
 
@@ -49,8 +49,8 @@ input group "Signal"
 input int      InpFastEMA        = 9;          // Fast EMA (M1)
 input int      InpMidEMA         = 21;         // Pullback EMA (M1)
 input int      InpSlowEMA        = 50;         // Trend EMA (M1)
-input ENUM_TIMEFRAMES InpHTF     = PERIOD_M5;  // Higher timeframe for the trend filter
-input int      InpHTFEMA         = 50;         // Higher timeframe trend EMA
+input ENUM_TIMEFRAMES InpHTF     = PERIOD_M1;  // Timeframe for the long trend filter (default: 1-minute)
+input int      InpHTFEMA         = 200;        // Long trend EMA (EMA 200 on 1-minute candles)
 input int      InpRSIPeriod      = 7;          // RSI period
 input double   InpRSIMin         = 50.0;       // BUY needs RSI above this (SELL below 100 - this)
 input double   InpRSIMax         = 75.0;       // BUY needs RSI below this (SELL above 100 - this)
@@ -377,7 +377,7 @@ void CheckSignal()
    double near = InpPullbackATR * atr;
 
    int dir = 0;
-   if(f[0] > m[0] && m[0] > s[0] && c1 > h[0] &&          // uptrend on M1 and on the higher timeframe
+   if(f[0] > m[0] && m[0] > s[0] && c1 > h[0] &&          // uptrend on M1, price above the M1 EMA 200
       l1 <= m[0] + near && c1 > o1 && c1 > f[0] &&        // dipped to EMA 21, closed green above EMA 9
       r[0] > InpRSIMin && r[0] < InpRSIMax)
       dir = 1;

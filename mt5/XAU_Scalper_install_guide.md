@@ -1,6 +1,6 @@
 # XAU Scalper M1: 1-minute gold scalping robot for Exness MT5
 
-This is a second robot, separate from the 15-minute XAU robot. It trades gold by itself on 1-minute candles inside MetaTrader 5. It sends no Telegram messages. You can see what it is doing in a small panel on the chart and in the **Experts** tab.
+This is a second robot, separate from the 15-minute XAU robot. It trades gold by itself on 1-minute candles inside MetaTrader 5. It sends no Telegram messages, and every rule uses only 1-minute candles. You can see what it is doing in a small panel on the chart and in the **Experts** tab.
 
 > **Test it in the Strategy Tester and on a DEMO account first, for at least 1 to 2 weeks.** 1-minute scalping is very sensitive to spread and slippage. Automated trading can lose money. This is not financial advice.
 
@@ -8,7 +8,7 @@ This is a second robot, separate from the 15-minute XAU robot. It trades gold by
 
 **BUY** when, on the candle that just closed:
 - EMA 9 is above EMA 21, and EMA 21 is above EMA 50 (1-minute uptrend),
-- price is above EMA 50 on the 5-minute chart (the bigger trend agrees),
+- price is above EMA 200 on the same 1-minute chart (the longer trend agrees),
 - the candle dipped down to EMA 21 (a pullback), then closed green and back above EMA 9,
 - RSI(7) is between 50 and 75 (momentum up, not overbought).
 
@@ -65,6 +65,7 @@ To try other settings, tick a setting in the **Inputs** tab of the tester and us
 | Fixed lot size | 0.02 | Half closes at TP1. With 0.01 the trade can't be split, so all of it rides to TP2 with the stop at entry after TP1. |
 | Risk per trade % | 0.5 | Used only if "Size from % risk" is true. |
 | ATR x | 1.5 | Stop loss = ATR x this. |
+| Long trend filter | M1, EMA 200 | Price must be above (BUY) or below (SELL) this EMA. |
 | Smallest / largest stop | 1.5 / 5 | In $. Trades needing a bigger stop are skipped. |
 | TP1 / TP2 | 1.0 / 2.0 | Times the stop distance. |
 | Time stop | 30 | Minutes to reach TP1 before closing. 0 turns it off. |

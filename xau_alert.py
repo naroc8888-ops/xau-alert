@@ -6,14 +6,19 @@ PIP = float(os.environ.get("PIP_SIZE", "0.1"))  # gold: 1 pip = $0.10 at most br
 UA = {"User-Agent": "Mozilla/5.0 (xau-alert)"}
 
 
-def get_json(url, data=None):
-    req = urllib.request.Request(url, data=data, headers=UA)
-    try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            return json.load(resp)
-    except urllib.error.HTTPError as e:
-        body = e.read().decode(errors="replace")[:300]
-        raise RuntimeError(f"HTTP {e.code} from {url.split('/bot')[0]}: {body}")
+def get_json(url, data=None, tries=3):
+    for attempt in range(tries):
+        req = urllib.request.Request(url, data=data, headers=UA)
+        try:
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                return json.load(resp)
+        except urllib.error.HTTPError as e:
+            body = e.read().decode(errors="replace")[:300]
+            raise RuntimeError(f"HTTP {e.code} from {url.split('/bot')[0]}: {body}")
+        except (urllib.error.URLError, OSError, TimeoutError) as e:
+            if attempt == tries - 1:
+                raise RuntimeError(f"Network error from {url.split('/bot')[0][:60]}: {e}")
+            time.sleep(3 * (attempt + 1))  # brief retry on connection resets
 
 
 def get_price():
@@ -588,8 +593,8 @@ def main():
                     print(f"::warning::Signal check failed: {exc}", flush=True)
         except Exception as exc:
             print(f"::error::Failed: {exc}", flush=True)
-            if first or run_for == 0:
-                raise SystemExit(1)  # stop so the problem is easy to see
+            if run_for == 0 or (first and "missing or empty" in str(exc)):
+                raise SystemExit(1)  # stop so a setup problem is easy to see
         first = False
         next_at = (time.time() // interval + 1) * interval
         if run_for == 0 or next_at > stop_at:

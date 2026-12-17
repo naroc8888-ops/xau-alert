@@ -10,17 +10,20 @@ This is a second robot, separate from the 15-minute XAU robot. It trades gold by
 - EMA 9 is above EMA 21, and EMA 21 is above EMA 50 (1-minute uptrend),
 - price is above EMA 200 on the same 1-minute chart (the longer trend agrees),
 - the candle dipped down to EMA 21 (a pullback), then closed green and back above EMA 9,
-- RSI(7) is between 50 and 75 (momentum up, not overbought).
+- RSI(7) is between 50 and 75 (momentum up, not overbought),
+- ADX(14) is above 22, so the market is trending and not chopping sideways,
+- EMA 50 has risen over the last 5 candles,
+- the signal candle is solid: its body is at least half of its full high-to-low range.
 
 **SELL** is the mirror image.
 
 **Exit:**
 - Stop loss = 1.5 x ATR, never smaller than $1.50. If the market is so wild that the stop would be bigger than $5, it skips the trade.
-- **TP1** = the same distance as the stop. Half of the trade closes and the stop moves to the entry price (plus the spread).
+- **TP1** = 0.7 x the stop distance. Half of the trade closes and the stop moves to the entry price (plus the spread).
 - **TP2** = 2 x the stop distance. The rest closes.
 - If TP1 is not reached within 30 minutes, the trade is closed at market.
 
-Example: ATR is $1.20, so the stop is $1.80. A BUY at $4,300.00 has stop $4,298.20, TP1 $4,301.80 and TP2 $4,303.60.
+Example: ATR is $1.20, so the stop is $1.80. A BUY at $4,300.00 has stop $4,298.20, TP1 $4,301.26 and TP2 $4,303.60.
 
 **Safety rules:**
 - One trade at a time.
@@ -67,7 +70,10 @@ To try other settings, tick a setting in the **Inputs** tab of the tester and us
 | ATR x | 1.5 | Stop loss = ATR x this. |
 | Long trend filter | M1, EMA 200 | Price must be above (BUY) or below (SELL) this EMA. |
 | Smallest / largest stop | 1.5 / 5 | In $. Trades needing a bigger stop are skipped. |
-| TP1 / TP2 | 1.0 / 2.0 | Times the stop distance. |
+| TP1 / TP2 | 0.7 / 2.0 | Times the stop distance. A closer TP1 wins more often but each win is smaller. |
+| ADX minimum | 22 | Higher = fewer, cleaner trades. 0 turns the filter off. |
+| EMA 50 slope candles | 5 | EMA 50 must be rising (BUY) or falling (SELL) over this many candles. |
+| Minimum candle body | 50 | % of the candle range. 0 turns the filter off. |
 | Time stop | 30 | Minutes to reach TP1 before closing. 0 turns it off. |
 | Max spread | 0.40 | In $. |
 | Trading hours (GMT) | 7 to 20 | 14:00 to 03:00 Phnom Penh. Exness server time is GMT. |

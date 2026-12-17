@@ -8,11 +8,12 @@
 //|        - the last candle dipped to EMA 21 (pullback) and closed  |
 //|          green, back above EMA 9                                 |
 //|        - RSI(7) between 50 and 75                                |
+//|        - ADX(14) above 22, EMA 50 rising, candle body >= 50%     |
 //|   SELL - the mirror image                                        |
 //|                                                                  |
 //| Exit:                                                            |
 //|   - Stop loss = ATR(14) x 1.5, kept between $1.50 and $5         |
-//|   - TP1 = 1 x the stop distance: close half, stop to entry       |
+//|   - TP1 = 0.7 x the stop distance: close half, stop to entry     |
 //|   - TP2 = 2 x the stop distance: close the rest                  |
 //|   - Close at market if TP1 is not reached within 30 minutes      |
 //|                                                                  |
@@ -24,7 +25,7 @@
 //| Automated trading can lose money. Not financial advice.          |
 //+------------------------------------------------------------------+
 #property copyright "xau-alert"
-#property version   "1.10"
+#property version   "1.20"
 
 #include <Trade/Trade.mqh>
 
@@ -41,7 +42,7 @@ input int      InpATRPeriod      = 14;         // ATR period (1-minute candles)
 input double   InpATRMult        = 1.5;        // Stop loss = ATR x this
 input double   InpMinStopUSD     = 1.5;        // Smallest stop loss in $
 input double   InpMaxStopUSD     = 5.0;        // Largest stop loss in $ (skip the trade if ATR stop is bigger)
-input double   InpTP1R           = 1.0;        // TP1 = stop distance x this (half closes, stop to entry)
+input double   InpTP1R           = 0.7;        // TP1 = stop distance x this (half closes, stop to entry)
 input double   InpTP2R           = 2.0;        // TP2 = stop distance x this (rest closes)
 input int      InpMaxMinutes     = 30;         // Close at market if TP1 not reached after this many minutes (0 = off)
 
@@ -55,6 +56,10 @@ input int      InpRSIPeriod      = 7;          // RSI period
 input double   InpRSIMin         = 50.0;       // BUY needs RSI above this (SELL below 100 - this)
 input double   InpRSIMax         = 75.0;       // BUY needs RSI below this (SELL above 100 - this)
 input double   InpPullbackATR    = 0.3;        // How close (in ATR) the candle must come to EMA 21
+input int      InpADXPeriod      = 14;         // ADX period (trend strength)
+input double   InpADXMin         = 22.0;       // Only trade when ADX is above this (skips sideways chop)
+input int      InpSlopeBars      = 5;          // EMA 50 must be rising (BUY) / falling (SELL) over this many candles
+input double   InpMinBodyPct     = 50.0;       // Signal candle body must be at least this % of its range
 
 input group "Filters"
 input double   InpMaxSpreadUSD   = 0.40;       // Skip if the spread is wider than this ($)
@@ -80,7 +85,7 @@ string   g_sym;
 int      g_digits = 2;
 double   g_point = 0.01;
 int      g_hFast = INVALID_HANDLE, g_hMid = INVALID_HANDLE, g_hSlow = INVALID_HANDLE;
-int      g_hHTF = INVALID_HANDLE, g_hRsi = INVALID_HANDLE, g_hAtr = INVALID_HANDLE;
+int      g_hHTF = INVALID_HANDLE, g_hRsi = INVALID_HANDLE, g_hAtr = INVALID_HANDLE, g_hAdx = INVALID_HANDLE;
 datetime g_lastBar = 0;
 datetime g_lastClose = 0;     // when this robot's last trade fully closed
 datetime g_pauseUntil = 0;    // loss-streak pause
@@ -223,8 +228,9 @@ int OnInit()
    g_hHTF  = iMA(g_sym, InpHTF, InpHTFEMA, 0, MODE_EMA, PRICE_CLOSE);
    g_hRsi  = iRSI(g_sym, PERIOD_M1, InpRSIPeriod, PRICE_CLOSE);
    g_hAtr  = iATR(g_sym, PERIOD_M1, InpATRPeriod);
+   g_hAdx  = iADX(g_sym, PERIOD_M1, InpADXPeriod);
    if(g_hFast == INVALID_HANDLE || g_hMid == INVALID_HANDLE || g_hSlow == INVALID_HANDLE ||
-      g_hHTF == INVALID_HANDLE || g_hRsi == INVALID_HANDLE || g_hAtr == INVALID_HANDLE)
+      g_hHTF == INVALID_HANDLE || g_hRsi == INVALID_HANDLE || g_hAtr == INVALID_HANDLE || g_hAdx == INVALID_HANDLE)
      {
       Alert("XAU Scalper: could not create indicators.");
       return INIT_FAILED;
@@ -250,6 +256,7 @@ void OnDeinit(const int reason)
    IndicatorRelease(g_hHTF);
    IndicatorRelease(g_hRsi);
    IndicatorRelease(g_hAtr);
+   IndicatorRelease(g_hAdx);
    Comment("");
   }
 
@@ -354,17 +361,20 @@ void CheckSignal()
    if(!FiltersOK())
       return;
 
-   double f[], m[], s[], h[], r[], a[];
+   double f[], m[], s[], h[], r[], a[], x[], sOld[];
    ArraySetAsSeries(f, true);
    ArraySetAsSeries(m, true);
    ArraySetAsSeries(s, true);
    ArraySetAsSeries(h, true);
    ArraySetAsSeries(r, true);
    ArraySetAsSeries(a, true);
+   ArraySetAsSeries(x, true);
+   ArraySetAsSeries(sOld, true);
    // index 0 = last closed candle
    if(CopyBuffer(g_hFast, 0, 1, 1, f) != 1 || CopyBuffer(g_hMid, 0, 1, 1, m) != 1 ||
       CopyBuffer(g_hSlow, 0, 1, 1, s) != 1 || CopyBuffer(g_hHTF, 0, 1, 1, h) != 1 ||
-      CopyBuffer(g_hRsi, 0, 1, 1, r) != 1 || CopyBuffer(g_hAtr, 0, 1, 1, a) != 1)
+      CopyBuffer(g_hRsi, 0, 1, 1, r) != 1 || CopyBuffer(g_hAtr, 0, 1, 1, a) != 1 ||
+      CopyBuffer(g_hAdx, 0, 1, 1, x) != 1 || CopyBuffer(g_hSlow, 0, 1 + InpSlopeBars, 1, sOld) != 1)
      {
       g_lastBar = prev;  // data not ready yet, try again on the next tick
       return;
@@ -375,15 +385,20 @@ void CheckSignal()
    double h1 = iHigh(g_sym, PERIOD_M1, 1);
    double atr = a[0];
    double near = InpPullbackATR * atr;
+   double range = h1 - l1;
+   bool strongBody = range > 0 && MathAbs(c1 - o1) >= range * InpMinBodyPct / 100.0;
+   bool trending = x[0] >= InpADXMin;
 
    int dir = 0;
    if(f[0] > m[0] && m[0] > s[0] && c1 > h[0] &&          // uptrend on M1, price above the M1 EMA 200
       l1 <= m[0] + near && c1 > o1 && c1 > f[0] &&        // dipped to EMA 21, closed green above EMA 9
-      r[0] > InpRSIMin && r[0] < InpRSIMax)
+      r[0] > InpRSIMin && r[0] < InpRSIMax &&
+      trending && strongBody && s[0] > sOld[0])            // strong trend, solid candle, EMA 50 rising
       dir = 1;
    else if(f[0] < m[0] && m[0] < s[0] && c1 < h[0] &&
            h1 >= m[0] - near && c1 < o1 && c1 < f[0] &&
-           r[0] < 100 - InpRSIMin && r[0] > 100 - InpRSIMax)
+           r[0] < 100 - InpRSIMin && r[0] > 100 - InpRSIMax &&
+           trending && strongBody && s[0] < sOld[0])
       dir = -1;
    if(dir == 0)
      {

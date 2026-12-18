@@ -48,7 +48,7 @@ def _send_to(token, chat_id, text):
         raise RuntimeError(f"Telegram error: {result}")
 
 
-def send_message(text, signal=False):
+def send_message(text, signal=False, signal_text=None):
     """Main channel gets everything. signal=True also copies to the signals-only channel."""
     token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
@@ -60,7 +60,7 @@ def send_message(text, signal=False):
     extra = os.environ.get("TELEGRAM_SIGNAL_CHAT_ID", "").strip()
     if signal and extra:
         try:
-            _send_to(token, extra, text)
+            _send_to(token, extra, signal_text or text)
         except Exception as exc:
             print(f"::warning::Signal channel send failed: {exc}", flush=True)
 
@@ -293,7 +293,8 @@ def check_signal(state, spot):
     send_message("\n".join(lines), signal=True)
     state["trade"] = {"side": side, "entry": round(entry, 2), "sl": round(sl, 2),
                       "sl0": round(sl, 2), "tp": [round(x, 2) for x in tp],
-                      "hits": 0, "opened": now}
+                      "hits": 0, "opened": now,
+                      "ch2": bool(os.environ.get("TELEGRAM_SIGNAL_CHAT_ID", "").strip())}
     save_state(state, f"Open {side} trade")
     print(f"Signal sent: {side} {entry:.2f}", flush=True)
 
@@ -322,9 +323,22 @@ def load_saved():
     return d.get("trade") or None, stats
 
 
+def load_stats2():
+    """Separate stats for the signals-only channel (started from zero)."""
+    try:
+        with open(STATE_FILE) as f:
+            d = json.load(f).get("stats2")
+    except (FileNotFoundError, ValueError):
+        d = None
+    st = {"tp1": 0, "tp2": 0, "tp3": 0, "sl": 0, "wins": 0, "losses": 0, "pips_won": 0.0, "pips_lost": 0.0}
+    st.update(d or {})
+    return st
+
+
 def save_state(state, msg):
     with open(STATE_FILE, "w") as f:
         json.dump({"trade": state.get("trade"), "stats": state["stats"],
+                   "stats2": state.get("stats2"),
                    "news": state.get("news", {})}, f, indent=1)
     if os.environ.get("GITHUB_ACTIONS") != "true":
         return
@@ -370,18 +384,27 @@ def stats_text(st):
             f"Net: <b>{net:+,.0f} pips</b>")
 
 
-def close_trade(state, head, tail):
-    t, st = state["trade"], state["stats"]
-    pips = trade_pips(t)
-    result = f"tp{t['hits']}" if t["hits"] else "sl"
+def _add_result(st, result, pips):
     st[result] += 1
     st["wins" if pips > 0 else "losses"] += 1
     if pips >= 0:
         st["pips_won"] = round(st["pips_won"] + pips, 1)
     else:
         st["pips_lost"] = round(st["pips_lost"] - pips, 1)
+
+
+def close_trade(state, head, tail):
+    t, st = state["trade"], state["stats"]
+    pips = trade_pips(t)
+    result = f"tp{t['hits']}" if t["hits"] else "sl"
+    _add_result(st, result, pips)
+    to2 = t.get("ch2", False)
+    if to2:
+        _add_result(state["stats2"], result, pips)
     state["trade"] = None
-    send_message(f"{head}\nResult: <b>{pips:+,.0f} pips</b>\n{tail}\n\n{stats_text(st)}", signal=True)
+    body = f"{head}\nResult: <b>{pips:+,.0f} pips</b>\n{tail}\n\n"
+    send_message(body + stats_text(st), signal=to2,
+                 signal_text=body + stats_text(state["stats2"]) if to2 else None)
     save_state(state, f"Close trade ({result})")
 
 
@@ -416,7 +439,7 @@ def watch_trade(state, price):
         close_trade(state, f"🎯🎯🎯 <b>{t['side']} XAUUSD TP{n} hit</b>\nAll targets reached, trade closed.", tail)
         return
     send_message(f"{'🎯' * new_hits} <b>{t['side']} XAUUSD TP{new_hits} hit</b>\n"
-                 f"Next target TP{new_hits + 1} ${t['tp'][new_hits]:,.2f}.\n{tail}", signal=True)
+                 f"Next target TP{new_hits + 1} ${t['tp'][new_hits]:,.2f}.\n{tail}", signal=t.get("ch2", False))
     save_state(state, f"TP{new_hits} hit")
 
 
@@ -575,7 +598,7 @@ def main():
     stop_at = time.time() + run_for
     first = True
     trade, stats = load_saved()
-    state = {"trade": trade, "stats": stats, "news": load_news_state()}
+    state = {"trade": trade, "stats": stats, "news": load_news_state(), "stats2": load_stats2()}
     try:  # quick check that the results feed works; saved only when its status changes
         n = len(get_json(RESULTS_URL))
         status = "ok" if n else "empty"

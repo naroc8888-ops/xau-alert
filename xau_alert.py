@@ -588,9 +588,9 @@ def main():
             bot_id = tok.split(":")[0]
             q = urllib.parse.urlencode({"chat_id": extra, "user_id": bot_id})
             mem = get_json(f"https://api.telegram.org/bot{tok}/getChatMember?{q}")
-            print(f"::notice::Signal channel {extra}: bot is {mem['result']['status']}", flush=True)
+            status += f"; {extra}: bot is {mem['result']['status']}"
         except Exception as exc:
-            print(f"::warning::Signal channel {extra} not reachable (is the bot an admin?): {str(exc)[:150]}", flush=True)
+            status += f"; {extra}: NOT reachable ({str(exc)[:80]})"
     print(f"::notice::Results feed: {status}", flush=True)
     if state["news"].get("results_feed") != status:
         state["news"]["results_feed"] = status

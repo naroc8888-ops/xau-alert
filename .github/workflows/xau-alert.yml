@@ -21,7 +21,7 @@ jobs:
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          TELEGRAM_SIGNAL_CHAT_ID: ${{ secrets.TELEGRAM_SIGNAL_CHAT_ID }}   # signals-only channel
+          TELEGRAM_SIGNAL_CHAT_ID: "@goldscambodia"   # signals-only channel
           OANDA_TOKEN: ${{ secrets.OANDA_TOKEN }}   # optional: real-time candles
           INTERVAL_MINUTES: "2"     # how often to check the price
           PRICE_EVERY_MIN: "15"     # post the gold price every 15 minutes

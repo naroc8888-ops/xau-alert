@@ -581,6 +581,16 @@ def main():
         status = "ok" if n else "empty"
     except Exception as exc:
         status = f"error: {str(exc)[:80]}"
+    extra = os.environ.get("TELEGRAM_SIGNAL_CHAT_ID", "").strip()
+    if extra:
+        try:
+            tok = os.environ["TELEGRAM_BOT_TOKEN"].strip()
+            bot_id = tok.split(":")[0]
+            q = urllib.parse.urlencode({"chat_id": extra, "user_id": bot_id})
+            mem = get_json(f"https://api.telegram.org/bot{tok}/getChatMember?{q}")
+            print(f"::notice::Signal channel {extra}: bot is {mem['result']['status']}", flush=True)
+        except Exception as exc:
+            print(f"::warning::Signal channel {extra} not reachable (is the bot an admin?): {str(exc)[:150]}", flush=True)
     print(f"::notice::Results feed: {status}", flush=True)
     if state["news"].get("results_feed") != status:
         state["news"]["results_feed"] = status

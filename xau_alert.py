@@ -36,13 +36,7 @@ def get_price():
     raise RuntimeError("Could not get gold price. " + " | ".join(errors))
 
 
-def send_message(text):
-    token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
-    chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
-    if not token:
-        raise RuntimeError("Secret TELEGRAM_BOT_TOKEN is missing or empty")
-    if not chat_id:
-        raise RuntimeError("Secret TELEGRAM_CHAT_ID is missing or empty")
+def _send_to(token, chat_id, text):
     payload = urllib.parse.urlencode(
         {"chat_id": chat_id, "text": text, "parse_mode": "HTML",
          "disable_web_page_preview": "true"}).encode()
@@ -52,6 +46,23 @@ def send_message(text):
         raise RuntimeError(f"Telegram: {e}")
     if not result.get("ok"):
         raise RuntimeError(f"Telegram error: {result}")
+
+
+def send_message(text, signal=False):
+    """Main channel gets everything. signal=True also copies to the signals-only channel."""
+    token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    if not token:
+        raise RuntimeError("Secret TELEGRAM_BOT_TOKEN is missing or empty")
+    if not chat_id:
+        raise RuntimeError("Secret TELEGRAM_CHAT_ID is missing or empty")
+    _send_to(token, chat_id, text)
+    extra = os.environ.get("TELEGRAM_SIGNAL_CHAT_ID", "").strip()
+    if signal and extra:
+        try:
+            _send_to(token, extra, text)
+        except Exception as exc:
+            print(f"::warning::Signal channel send failed: {exc}", flush=True)
 
 
 def check(state):
@@ -279,7 +290,7 @@ def check_signal(state, spot):
         print(f"::warning::Risk assessment failed: {exc}", flush=True)
     lines += [f"Time: {now} (Phnom Penh)",
               "<i>Confidence is a rule-based score from indicator agreement, not a win probability. Not financial advice.</i>"]
-    send_message("\n".join(lines))
+    send_message("\n".join(lines), signal=True)
     state["trade"] = {"side": side, "entry": round(entry, 2), "sl": round(sl, 2),
                       "sl0": round(sl, 2), "tp": [round(x, 2) for x in tp],
                       "hits": 0, "opened": now}
@@ -370,7 +381,7 @@ def close_trade(state, head, tail):
     else:
         st["pips_lost"] = round(st["pips_lost"] - pips, 1)
     state["trade"] = None
-    send_message(f"{head}\nResult: <b>{pips:+,.0f} pips</b>\n{tail}\n\n{stats_text(st)}")
+    send_message(f"{head}\nResult: <b>{pips:+,.0f} pips</b>\n{tail}\n\n{stats_text(st)}", signal=True)
     save_state(state, f"Close trade ({result})")
 
 
@@ -405,7 +416,7 @@ def watch_trade(state, price):
         close_trade(state, f"🎯🎯🎯 <b>{t['side']} XAUUSD TP{n} hit</b>\nAll targets reached, trade closed.", tail)
         return
     send_message(f"{'🎯' * new_hits} <b>{t['side']} XAUUSD TP{new_hits} hit</b>\n"
-                 f"Next target TP{new_hits + 1} ${t['tp'][new_hits]:,.2f}.\n{tail}")
+                 f"Next target TP{new_hits + 1} ${t['tp'][new_hits]:,.2f}.\n{tail}", signal=True)
     save_state(state, f"TP{new_hits} hit")
 
 

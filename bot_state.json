@@ -1,37 +1,24 @@
 {
- "trade": {
-  "side": "BUY",
-  "entry": 3606.42,
-  "sl": 3591.42,
-  "sl0": 3591.42,
-  "tp": [
-   3611.42,
-   3613.42,
-   3616.42
-  ],
-  "hits": 0,
-  "opened": "23 Dec 2026, 09:26",
-  "ch2": true
- },
+ "trade": null,
  "stats": {
   "tp1": 1,
   "tp2": 2,
   "tp3": 7,
-  "sl": 6,
+  "sl": 7,
   "pips_won": 529.8,
-  "pips_lost": 920.0,
+  "pips_lost": 1070.0,
   "wins": 8,
-  "losses": 8
+  "losses": 9
  },
  "stats2": {
   "tp1": 0,
   "tp2": 2,
   "tp3": 4,
-  "sl": 3,
+  "sl": 4,
   "wins": 4,
-  "losses": 5,
+  "losses": 6,
   "pips_won": 293.2,
-  "pips_lost": 470.0
+  "pips_lost": 620.0
  },
  "news": {
   "daily": "2026-12-23",
